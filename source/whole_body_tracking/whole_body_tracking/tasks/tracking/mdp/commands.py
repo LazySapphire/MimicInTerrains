@@ -8,10 +8,15 @@ from collections.abc import Sequence
 from dataclasses import MISSING
 from typing import TYPE_CHECKING
 
+import omni
+from pxr import UsdGeom
+
+import isaaclab.sim as sim_utils
 from isaaclab.assets import Articulation
 from isaaclab.managers import CommandTerm, CommandTermCfg
 from isaaclab.markers import VisualizationMarkers, VisualizationMarkersCfg
 from isaaclab.markers.config import FRAME_MARKER_CFG
+from isaaclab.terrains.trimesh.utils import make_plane
 from isaaclab.utils import configclass
 from isaaclab.utils.math import (
     quat_apply,
@@ -22,6 +27,7 @@ from isaaclab.utils.math import (
     sample_uniform,
     yaw_quat,
 )
+from isaaclab.utils.warp import convert_to_warp_mesh, raycast_mesh
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
@@ -97,6 +103,13 @@ class MotionCommand(CommandTerm):
         self.metrics["sampling_top1_prob"] = torch.zeros(self.num_envs, device=self.device)
         self.metrics["sampling_top1_bin"] = torch.zeros(self.num_envs, device=self.device)
 
+        self._motion_xy_offset = torch.zeros(self.num_envs, 2, device=self.device)
+        self._motion_xy_offset[:] = self.motion.body_pos_w[self.time_steps, self.motion_anchor_body_index][:, :2]
+
+        env_origin_z = self._env.scene.env_origins[:, 2]
+        self._ground_height_base = env_origin_z.clone()
+        self._ground_height_current = env_origin_z.clone()
+
     @property
     def command(self) -> torch.Tensor:  # TODO Consider again if this is the best observation
         return torch.cat([self.joint_pos, self.joint_vel], dim=1)
@@ -111,7 +124,11 @@ class MotionCommand(CommandTerm):
 
     @property
     def body_pos_w(self) -> torch.Tensor:
-        return self.motion.body_pos_w[self.time_steps] + self._env.scene.env_origins[:, None, :]
+        body_pos = self.motion.body_pos_w[self.time_steps].clone()
+        xy_shift = self._env.scene.env_origins[:, :2] - self._motion_xy_offset
+        body_pos[..., :2] += xy_shift[:, None, :]
+        body_pos[..., 2] += self._ground_height_current[:, None]
+        return body_pos
 
     @property
     def body_quat_w(self) -> torch.Tensor:
@@ -127,7 +144,7 @@ class MotionCommand(CommandTerm):
 
     @property
     def anchor_pos_w(self) -> torch.Tensor:
-        return self.motion.body_pos_w[self.time_steps, self.motion_anchor_body_index] + self._env.scene.env_origins
+        return self.body_pos_w[:, self.motion_anchor_body_index]
 
     @property
     def anchor_quat_w(self) -> torch.Tensor:
@@ -205,7 +222,7 @@ class MotionCommand(CommandTerm):
         self.metrics["error_joint_vel"] = torch.norm(self.joint_vel - self.robot_joint_vel, dim=-1)
 
     def _adaptive_sampling(self, env_ids: Sequence[int]):
-        episode_failed = self._env.termination_manager.terminated[env_ids]
+        episode_failed = self._env.termination_manager.terminated[env_ids]  # pyright: ignore[reportAttributeAccessIssue]
         if torch.any(episode_failed):
             current_bin_index = torch.clamp(
                 (self.time_steps * self.bin_count) // max(self.motion.time_step_total, 1), 0, self.bin_count - 1
@@ -245,41 +262,129 @@ class MotionCommand(CommandTerm):
             return
         self._adaptive_sampling(env_ids)
 
-        root_pos = self.body_pos_w[:, 0].clone()
-        root_ori = self.body_quat_w[:, 0].clone()
-        root_lin_vel = self.body_lin_vel_w[:, 0].clone()
-        root_ang_vel = self.body_ang_vel_w[:, 0].clone()
+        motion_anchor_pos = self.motion.body_pos_w[self.time_steps, self.motion_anchor_body_index]
+        self._motion_xy_offset[env_ids] = motion_anchor_pos[env_ids, :2]
+
+        root_pos = self.motion.body_pos_w[self.time_steps, 0][env_ids].clone()
+        root_ori = self.motion.body_quat_w[self.time_steps, 0][env_ids].clone()
+        root_lin_vel = self.motion.body_lin_vel_w[self.time_steps, 0][env_ids].clone()
+        root_ang_vel = self.motion.body_ang_vel_w[self.time_steps, 0][env_ids].clone()
 
         range_list = [self.cfg.pose_range.get(key, (0.0, 0.0)) for key in ["x", "y", "z", "roll", "pitch", "yaw"]]
         ranges = torch.tensor(range_list, device=self.device)
         rand_samples = sample_uniform(ranges[:, 0], ranges[:, 1], (len(env_ids), 6), device=self.device)
-        root_pos[env_ids] += rand_samples[:, 0:3]
+        root_pos += rand_samples[:, 0:3]
         orientations_delta = quat_from_euler_xyz(rand_samples[:, 3], rand_samples[:, 4], rand_samples[:, 5])
-        root_ori[env_ids] = quat_mul(orientations_delta, root_ori[env_ids])
+        root_ori = quat_mul(orientations_delta, root_ori)
         range_list = [self.cfg.velocity_range.get(key, (0.0, 0.0)) for key in ["x", "y", "z", "roll", "pitch", "yaw"]]
         ranges = torch.tensor(range_list, device=self.device)
         rand_samples = sample_uniform(ranges[:, 0], ranges[:, 1], (len(env_ids), 6), device=self.device)
-        root_lin_vel[env_ids] += rand_samples[:, :3]
-        root_ang_vel[env_ids] += rand_samples[:, 3:]
+        root_lin_vel += rand_samples[:, :3]
+        root_ang_vel += rand_samples[:, 3:]
+
+        xy_shift = self._env.scene.env_origins[env_ids, :2] - self._motion_xy_offset[env_ids]
+        root_pos[:, :2] += xy_shift
+        terrain_heights = self._terrain_heights_at_xy(root_pos[:, :2])
+        if terrain_heights is None:
+            terrain_heights = self._env.scene.env_origins[env_ids, 2].clone()
+        else:
+            misses = torch.isinf(terrain_heights)
+            if misses.any():
+                terrain_heights = terrain_heights.clone()
+                terrain_heights[misses] = self._env.scene.env_origins[env_ids, 2][misses]
+        root_pos[:, 2] += terrain_heights
+
+        self._ground_height_current[env_ids] = terrain_heights
+        self._ground_height_base[env_ids] = terrain_heights
 
         joint_pos = self.joint_pos.clone()
         joint_vel = self.joint_vel.clone()
 
-        joint_pos += sample_uniform(*self.cfg.joint_position_range, joint_pos.shape, joint_pos.device)
+        joint_pos += sample_uniform(*self.cfg.joint_position_range, joint_pos.shape, joint_pos.device)  # pyright: ignore[reportArgumentType]
         soft_joint_pos_limits = self.robot.data.soft_joint_pos_limits[env_ids]
         joint_pos[env_ids] = torch.clip(
             joint_pos[env_ids], soft_joint_pos_limits[:, :, 0], soft_joint_pos_limits[:, :, 1]
         )
         self.robot.write_joint_state_to_sim(joint_pos[env_ids], joint_vel[env_ids], env_ids=env_ids)
         self.robot.write_root_state_to_sim(
-            torch.cat([root_pos[env_ids], root_ori[env_ids], root_lin_vel[env_ids], root_ang_vel[env_ids]], dim=-1),
+            torch.cat([root_pos, root_ori, root_lin_vel, root_ang_vel], dim=-1),
             env_ids=env_ids,
         )
 
+    def _update_ground_heights(self, env_ids: Sequence[int] | None = None):
+        if env_ids is None:
+            xy = self.robot_anchor_pos_w[:, :2]
+        else:
+            xy = self.robot_anchor_pos_w[env_ids, :2]
+
+        heights = self._terrain_heights_at_xy(xy)
+        if heights is None:
+            if env_ids is None:
+                heights = self._env.scene.env_origins[:, 2].clone()
+            else:
+                heights = self._env.scene.env_origins[env_ids, 2].clone()
+        else:
+            misses = torch.isinf(heights)
+            if misses.any():
+                if env_ids is None:
+                    fallback = self._env.scene.env_origins[:, 2]
+                else:
+                    fallback = self._env.scene.env_origins[env_ids, 2]
+                heights = heights.clone()
+                heights[misses] = fallback[misses]
+
+        if env_ids is None:
+            self._ground_height_current[:] = heights
+        else:
+            self._ground_height_current[env_ids] = heights
+
+    def _terrain_heights_at_xy(self, xy: torch.Tensor) -> torch.Tensor | None:
+        if self._env.scene.terrain is None:
+            return None
+        wp_mesh = self._get_terrain_warp_mesh()
+        if wp_mesh is None:
+            return None
+        # Cast rays downwards from above the terrain to find ground height.
+        ray_starts = torch.zeros((xy.shape[0], 3), device=self.device)
+        ray_starts[:, :2] = xy
+        ray_starts[:, 2] = self.cfg.terrain_height_ray_start
+        ray_dirs = torch.zeros_like(ray_starts)
+        ray_dirs[:, 2] = -1.0
+        ray_hits = raycast_mesh(ray_starts, ray_dirs, wp_mesh)[0]
+        return ray_hits[:, 2]
+
+    def _get_terrain_warp_mesh(self):
+        if hasattr(self, "_terrain_warp_mesh"):
+            return self._terrain_warp_mesh
+        mesh_prim_path = self._env.scene.terrain.cfg.prim_path
+        mesh_prim = sim_utils.get_first_matching_child_prim(
+            mesh_prim_path, lambda prim: prim.GetTypeName() == "Mesh"
+        )
+        if mesh_prim is None:
+            plane_prim = sim_utils.get_first_matching_child_prim(
+                mesh_prim_path, lambda prim: prim.GetTypeName() == "Plane"
+            )
+            if plane_prim is None:
+                self._terrain_warp_mesh = None
+                return None
+            plane_mesh = make_plane(size=(2.0e6, 2.0e6), height=0.0, center_zero=True)
+            self._terrain_warp_mesh = convert_to_warp_mesh(plane_mesh.vertices, plane_mesh.faces, device=self.device)
+            return self._terrain_warp_mesh
+
+        mesh_geom = UsdGeom.Mesh(mesh_prim)
+        points = np.asarray(mesh_geom.GetPointsAttr().Get())
+        transform_matrix = np.array(omni.usd.get_world_transform_matrix(mesh_geom)).T  # type: ignore 
+        points = np.matmul(points, transform_matrix[:3, :3].T)
+        points += transform_matrix[:3, 3]
+        indices = np.asarray(mesh_geom.GetFaceVertexIndicesAttr().Get())
+        self._terrain_warp_mesh = convert_to_warp_mesh(points, indices, device=self.device)
+        return self._terrain_warp_mesh
+
     def _update_command(self):
+        self._update_ground_heights()
         self.time_steps += 1
         env_ids = torch.where(self.time_steps >= self.motion.time_step_total)[0]
-        self._resample_command(env_ids)
+        self._resample_command(env_ids)  # type: ignore 
 
         anchor_pos_w_repeat = self.anchor_pos_w[:, None, :].repeat(1, len(self.cfg.body_names), 1)
         anchor_quat_w_repeat = self.anchor_quat_w[:, None, :].repeat(1, len(self.cfg.body_names), 1)
@@ -302,10 +407,10 @@ class MotionCommand(CommandTerm):
         if debug_vis:
             if not hasattr(self, "current_anchor_visualizer"):
                 self.current_anchor_visualizer = VisualizationMarkers(
-                    self.cfg.anchor_visualizer_cfg.replace(prim_path="/Visuals/Command/current/anchor")
+                    self.cfg.anchor_visualizer_cfg.replace(prim_path="/Visuals/Command/current/anchor")  # type: ignore 
                 )
                 self.goal_anchor_visualizer = VisualizationMarkers(
-                    self.cfg.anchor_visualizer_cfg.replace(prim_path="/Visuals/Command/goal/anchor")
+                    self.cfg.anchor_visualizer_cfg.replace(prim_path="/Visuals/Command/goal/anchor")  # type: ignore 
                 )
 
                 self.current_body_visualizers = []
@@ -313,12 +418,12 @@ class MotionCommand(CommandTerm):
                 for name in self.cfg.body_names:
                     self.current_body_visualizers.append(
                         VisualizationMarkers(
-                            self.cfg.body_visualizer_cfg.replace(prim_path="/Visuals/Command/current/" + name)
+                            self.cfg.body_visualizer_cfg.replace(prim_path="/Visuals/Command/current/" + name)  # type: ignore 
                         )
                     )
                     self.goal_body_visualizers.append(
                         VisualizationMarkers(
-                            self.cfg.body_visualizer_cfg.replace(prim_path="/Visuals/Command/goal/" + name)
+                            self.cfg.body_visualizer_cfg.replace(prim_path="/Visuals/Command/goal/" + name)  # type: ignore 
                         )
                     )
 
@@ -354,24 +459,25 @@ class MotionCommandCfg(CommandTermCfg):
 
     class_type: type = MotionCommand
 
-    asset_name: str = MISSING
+    asset_name: str = MISSING  # type: ignore 
 
-    motion_file: str = MISSING
-    anchor_body_name: str = MISSING
-    body_names: list[str] = MISSING
+    motion_file: str = MISSING  # type: ignore 
+    anchor_body_name: str = MISSING  # type: ignore 
+    body_names: list[str] = MISSING  # type: ignore 
 
     pose_range: dict[str, tuple[float, float]] = {}
     velocity_range: dict[str, tuple[float, float]] = {}
 
     joint_position_range: tuple[float, float] = (-0.52, 0.52)
+    terrain_height_ray_start: float = 100.0
 
     adaptive_kernel_size: int = 1
     adaptive_lambda: float = 0.8
     adaptive_uniform_ratio: float = 0.1
     adaptive_alpha: float = 0.001
 
-    anchor_visualizer_cfg: VisualizationMarkersCfg = FRAME_MARKER_CFG.replace(prim_path="/Visuals/Command/pose")
-    anchor_visualizer_cfg.markers["frame"].scale = (0.2, 0.2, 0.2)
+    anchor_visualizer_cfg: VisualizationMarkersCfg = FRAME_MARKER_CFG.replace(prim_path="/Visuals/Command/pose")  # type: ignore
+    anchor_visualizer_cfg.markers["frame"].scale = (0.2, 0.2, 0.2)  # type: ignore
 
-    body_visualizer_cfg: VisualizationMarkersCfg = FRAME_MARKER_CFG.replace(prim_path="/Visuals/Command/pose")
-    body_visualizer_cfg.markers["frame"].scale = (0.1, 0.1, 0.1)
+    body_visualizer_cfg: VisualizationMarkersCfg = FRAME_MARKER_CFG.replace(prim_path="/Visuals/Command/pose")  # type: ignore
+    body_visualizer_cfg.markers["frame"].scale = (0.1, 0.1, 0.1)  # type: ignore

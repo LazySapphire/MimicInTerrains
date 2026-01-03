@@ -10,7 +10,7 @@ class G1FlatEnvCfg(TrackingEnvCfg):
     def __post_init__(self):
         super().__post_init__()
 
-        self.scene.robot = G1_CYLINDER_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot")
+        self.scene.robot = G1_CYLINDER_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot")   # pyright: ignore[reportAttributeAccessIssue]
         self.actions.joint_pos.scale = G1_ACTION_SCALE
         self.commands.motion.anchor_body_name = "torso_link"
         self.commands.motion.body_names = [
@@ -35,8 +35,8 @@ class G1FlatEnvCfg(TrackingEnvCfg):
 class G1FlatWoStateEstimationEnvCfg(G1FlatEnvCfg):
     def __post_init__(self):
         super().__post_init__()
-        self.observations.policy.motion_anchor_pos_b = None
-        self.observations.policy.base_lin_vel = None
+        self.observations.policy.motion_anchor_pos_b = None   # pyright: ignore[reportAttributeAccessIssue]
+        self.observations.policy.base_lin_vel = None   # pyright: ignore[reportAttributeAccessIssue]
 
 
 @configclass

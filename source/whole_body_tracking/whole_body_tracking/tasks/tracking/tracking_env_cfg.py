@@ -24,6 +24,7 @@ from isaaclab.utils.noise import AdditiveUniformNoiseCfg as Unoise
 from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR, ISAACLAB_NUCLEUS_DIR
 
 import whole_body_tracking.tasks.tracking.mdp as mdp
+from whole_body_tracking.tasks.tracking.balanced_terrain_importer import BalancedTerrainImporter
 
 ##
 # Scene definition
@@ -59,6 +60,9 @@ ROUGH_TERRAINS_CFG = terrain_gen.TerrainGeneratorCfg(
     use_cache=False,
     curriculum=True,
     sub_terrains={
+        # 平地
+        "flat": terrain_gen.MeshPlaneTerrainCfg(proportion=PROPOTION_TERRAIN_FLAT),
+
         # 凸台楼梯
         "pyramid_stairs": terrain_gen.MeshPyramidStairsTerrainCfg(
             proportion=PROPOTION_TERRAIN_STAIR,
@@ -84,9 +88,6 @@ ROUGH_TERRAINS_CFG = terrain_gen.TerrainGeneratorCfg(
             platform_width=1.5,
             border_width=1.0
         ),
-
-        # 平地
-        "flat": terrain_gen.MeshPlaneTerrainCfg(proportion=PROPOTION_TERRAIN_FLAT),
 
         # 凸台斜坡
         "hf_pyramid_slope": terrain_gen.HfPyramidSlopedTerrainCfg(
@@ -123,6 +124,7 @@ class MySceneCfg(InteractiveSceneCfg):
     terrain = TerrainImporterCfg(
         prim_path="/World/ground",
         terrain_type="generator",  # "plane", "generator"
+        class_type=BalancedTerrainImporter,
         terrain_generator=ROUGH_TERRAINS_CFG,  # None, ROUGH_TERRAINS_CFG
         max_init_terrain_level=ROUGH_TERRAINS_CFG.num_rows - 1,
         collision_group=-1,
@@ -376,6 +378,14 @@ class TerminationsCfg:
             ],
         },
     )
+    # flat 地形的环境离开 flat 区域后直接终止重置
+    left_flat_terrain = DoneTerm(
+        func=mdp.left_flat_terrain,
+        params={
+            "asset_cfg": SceneEntityCfg("robot"),
+            "flat_terrain_name": "flat",
+        },
+    )
 
 
 @configclass
@@ -419,7 +429,7 @@ class TrackingEnvCfg(ManagerBasedRLEnvCfg):
         # viewer settings
         self.viewer.eye = (-1.5, -1.5, 1.5) # 镜头初始化位置
         self.viewer.lookat = (0.0, 0.0, 1.0)
-        
+
         # ? 可视化镜头跟随 robot 的 root
         # self.viewer.origin_type = "asset_root"
         # self.viewer.asset_name = "robot"
