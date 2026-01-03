@@ -14,12 +14,14 @@ from isaaclab.managers import TerminationTermCfg as DoneTerm
 from isaaclab.scene import InteractiveSceneCfg
 from isaaclab.sensors import ContactSensorCfg
 from isaaclab.terrains import TerrainImporterCfg
+import isaaclab.terrains as terrain_gen
 
 ##
 # Pre-defined configs
 ##
 from isaaclab.utils import configclass
 from isaaclab.utils.noise import AdditiveUniformNoiseCfg as Unoise
+from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR, ISAACLAB_NUCLEUS_DIR
 
 import whole_body_tracking.tasks.tracking.mdp as mdp
 
@@ -36,6 +38,82 @@ VELOCITY_RANGE = {
     "yaw": (-0.78, 0.78),
 }
 
+# 不同地形的数量占比
+PROPOTION_TERRAIN_FLAT      = 0.25
+PROPOTION_TERRAIN_UNEVEN    = 0.125
+PROPOTION_TERRAIN_BOXES     = 0.125
+PROPOTION_TERRAIN_SLOPE     = 0.125
+PROPOTION_TERRAIN_SLOPE_INV = 0.125
+PROPOTION_TERRAIN_STAIR     = 0.125
+PROPOTION_TERRAIN_STAIR_INV = 0.125
+
+ROUGH_TERRAINS_CFG = terrain_gen.TerrainGeneratorCfg(
+    size=(10.0, 10.0),  # 一块地形的长宽(m)
+    border_width=5.0, # 地形矩阵周围的边界(平地)的距离
+    num_rows=8,     # 地形块数量 N行 地形等级数量
+    num_cols=16,    # 地形块数量 N列 地形在全体地形中的占比总数基数
+    horizontal_scale=0.1,
+    vertical_scale=0.005,
+    slope_threshold=0.75,
+    difficulty_range=(0.0, 1.0),
+    use_cache=False,
+    curriculum=True,
+    sub_terrains={
+        # 凸台楼梯
+        "pyramid_stairs": terrain_gen.MeshPyramidStairsTerrainCfg(
+            proportion=PROPOTION_TERRAIN_STAIR,
+            step_height_range=(0.05, 0.1),
+            step_width=0.5,
+            platform_width=1.5,
+            border_width=1.0,
+            holes=False,
+        ),
+
+        # 凹凸不平的像素地面
+        "boxes": terrain_gen.MeshRandomGridTerrainCfg(
+            proportion=PROPOTION_TERRAIN_BOXES, 
+            grid_width=0.45, 
+            grid_height_range=(0.05, 0.1), 
+            platform_width=1.5,
+        ),
+
+        # 下凹斜坡
+        "hf_pyramid_slope_inv": terrain_gen.HfInvertedPyramidSlopedTerrainCfg(
+            proportion=PROPOTION_TERRAIN_SLOPE_INV, 
+            slope_range=(0.0, 0.25),
+            platform_width=1.5,
+            border_width=1.0
+        ),
+
+        # 平地
+        "flat": terrain_gen.MeshPlaneTerrainCfg(proportion=PROPOTION_TERRAIN_FLAT),
+
+        # 凸台斜坡
+        "hf_pyramid_slope": terrain_gen.HfPyramidSlopedTerrainCfg(
+            proportion=PROPOTION_TERRAIN_SLOPE, 
+            slope_range=(0.0, 0.25), 
+            platform_width=1.5,
+            border_width=1.0
+        ),
+
+        # 凹凸不平的小坡地面
+        "uneven": terrain_gen.HfRandomUniformTerrainCfg(
+            proportion=PROPOTION_TERRAIN_UNEVEN, 
+            noise_range=(0.01, 0.06), noise_step=0.01, border_width=1.0
+            # noise_range=(0.02, 0.10), noise_step=0.02, border_width=0.25  # normal
+        ),
+
+        # 下凹楼梯
+        "pyramid_stairs_inv": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(
+            proportion=PROPOTION_TERRAIN_STAIR_INV,
+            step_height_range=(0.05, 0.1),
+            step_width=0.5,
+            platform_width=1.5,
+            border_width=1.0,
+            holes=False,
+        ),
+    },
+)
 
 @configclass
 class MySceneCfg(InteractiveSceneCfg):
@@ -44,7 +122,9 @@ class MySceneCfg(InteractiveSceneCfg):
     # ground terrain
     terrain = TerrainImporterCfg(
         prim_path="/World/ground",
-        terrain_type="plane",
+        terrain_type="generator",  # "plane", "generator"
+        terrain_generator=ROUGH_TERRAINS_CFG,  # None, ROUGH_TERRAINS_CFG
+        max_init_terrain_level=ROUGH_TERRAINS_CFG.num_rows - 1,
         collision_group=-1,
         physics_material=sim_utils.RigidBodyMaterialCfg(
             friction_combine_mode="multiply",
@@ -53,12 +133,18 @@ class MySceneCfg(InteractiveSceneCfg):
             dynamic_friction=1.0,
         ),
         visual_material=sim_utils.MdlFileCfg(
+            # # 白色砖石地面
+            # mdl_path=f"{ISAACLAB_NUCLEUS_DIR}/Materials/TilesMarbleSpiderWhiteBrickBondHoned/TilesMarbleSpiderWhiteBrickBondHoned.mdl",
+            # 灰色砖石地面
             mdl_path="{NVIDIA_NUCLEUS_DIR}/Materials/Base/Architecture/Shingles_01.mdl",
             project_uvw=True,
+            texture_scale=(0.25, 0.25),
         ),
     )
+
     # robots
-    robot: ArticulationCfg = MISSING
+    robot: ArticulationCfg = MISSING # pyright: ignore[reportAssignmentType]
+
     # lights
     light = AssetBaseCfg(
         prim_path="/World/light",
@@ -66,7 +152,10 @@ class MySceneCfg(InteractiveSceneCfg):
     )
     sky_light = AssetBaseCfg(
         prim_path="/World/skyLight",
-        spawn=sim_utils.DomeLightCfg(color=(0.13, 0.13, 0.13), intensity=1000.0),
+        spawn=sim_utils.DomeLightCfg(
+            intensity=750.0,
+            texture_file=f"{ISAAC_NUCLEUS_DIR}/Materials/Textures/Skies/PolyHaven/kloofendal_43d_clear_puresky_4k.hdr",
+        ),
     )
     contact_forces = ContactSensorCfg(
         prim_path="{ENV_REGEX_NS}/Robot/.*", history_length=3, track_air_time=True, force_threshold=10.0, debug_vis=True
@@ -156,7 +245,7 @@ class EventCfg:
 
     # startup
     physics_material = EventTerm(
-        func=mdp.randomize_rigid_body_material,
+        func=mdp.randomize_rigid_body_material,  # pyright: ignore[reportArgumentType]
         mode="startup",
         params={
             "asset_cfg": SceneEntityCfg("robot", body_names=".*"),
@@ -176,6 +265,17 @@ class EventCfg:
             "operation": "add",
         },
     )
+
+    # sacle_joint_parameters = EventTerm(
+    #     func=mdp.randomize_joint_parameters, # pyright: ignore[reportArgumentType]
+    #     mode="startup",
+    #     params={
+    #         "asset_cfg": SceneEntityCfg("robot", joint_names=[".*"]),
+    #         "friction_distribution_params": (0.9, 1.1),
+    #         "armature_distribution_params": (0.9, 1.1),
+    #         "operation": "scale",
+    #     },
+    # )
 
     base_com = EventTerm(
         func=mdp.randomize_rigid_body_com,
@@ -317,6 +417,13 @@ class TrackingEnvCfg(ManagerBasedRLEnvCfg):
         self.sim.physics_material = self.scene.terrain.physics_material
         self.sim.physx.gpu_max_rigid_patch_count = 10 * 2**15
         # viewer settings
-        self.viewer.eye = (1.5, 1.5, 1.5)
-        self.viewer.origin_type = "asset_root"
-        self.viewer.asset_name = "robot"
+        self.viewer.eye = (-1.5, -1.5, 1.5) # 镜头初始化位置
+        self.viewer.lookat = (0.0, 0.0, 1.0)
+        
+        # ? 可视化镜头跟随 robot 的 root
+        # self.viewer.origin_type = "asset_root"
+        # self.viewer.asset_name = "robot"
+
+        # ? 可视化镜头自由移动, 初始化到指定环境
+        self.viewer.origin_type = "env"  # "asset_root"
+        self.viewer.env_index = 0
