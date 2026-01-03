@@ -24,7 +24,7 @@ parser.add_argument("--num_envs", type=int, default=None, help="Number of enviro
 parser.add_argument("--task", type=str, default=None, help="Name of the task.")
 parser.add_argument("--seed", type=int, default=None, help="Seed used for the environment")
 parser.add_argument("--max_iterations", type=int, default=None, help="RL Policy training iterations.")
-parser.add_argument("--registry_name", type=str, required=True, help="The name of the wand registry.")
+parser.add_argument("--registry_name", type=str, default=None, help="The name of the wand registry.")
 
 # append RSL-RL cli arguments
 cli_args.add_rsl_rl_args(parser)
@@ -49,6 +49,7 @@ import gymnasium as gym
 import os
 import torch
 from datetime import datetime
+import pickle
 
 from isaaclab.envs import (
     DirectMARLEnv,
@@ -58,7 +59,7 @@ from isaaclab.envs import (
     multi_agent_to_single_agent,
 )
 from isaaclab.utils.dict import print_dict
-from isaaclab.utils.io import dump_pickle, dump_yaml
+from isaaclab.utils.io import dump_yaml  # dump_pickle
 from isaaclab_rl.rsl_rl import RslRlOnPolicyRunnerCfg, RslRlVecEnvWrapper
 from isaaclab_tasks.utils import get_checkpoint_path
 from isaaclab_tasks.utils.hydra import hydra_task_config
@@ -88,17 +89,47 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     env_cfg.seed = agent_cfg.seed
     env_cfg.sim.device = args_cli.device if args_cli.device is not None else env_cfg.sim.device
 
-    # load the motion file from the wandb registry
-    registry_name = args_cli.registry_name
-    if ":" not in registry_name:  # Check if the registry name includes alias, if not, append ":latest"
-        registry_name += ":latest"
-    import pathlib
 
-    import wandb
+    if args_cli.logger == 'wandb':
+        raise NotImplementedError
 
-    api = wandb.Api()
-    artifact = api.artifact(registry_name)
-    env_cfg.commands.motion.motion_file = str(pathlib.Path(artifact.download()) / "motion.npz")
+    elif args_cli.logger == 'tensorboard':
+        # motion_files = {
+        #     f"/home/hypnos/repository/BeyondMimicX/dataset/ref_motion/run1_subject2.npz": [5600, 5750], # 奔跑
+        #     f"/home/hypnos/repository/BeyondMimicX/dataset/ref_motion/walk1_subject1.npz": [230, 450], # 走
+        #     "/home/hypnos/Dataset/AMASS_G1/KIT/punch_left02_stageii.npz": [110, 220], # *
+        #     "/home/hypnos/Dataset/AMASS_G1/KIT/punch_left04_stageii.npz": [], # **
+        #     "/home/hypnos/Dataset/AMASS_G1/KIT/punch_right03_stageii.npz": [100, 210], # *
+        # }
+
+        # # 动作文件文件夹
+        # directory_path = "/home/hypnos/repository/BeyondMimicX/dataset/ref_motion"
+        # # 读取文件夹内所有文件
+        # motion_files_path_list = [os.path.join(directory_path, f) 
+        #     for f in os.listdir(directory_path) 
+        #     if f.endswith('.npz') and os.path.isfile(os.path.join(directory_path, f)) 
+        # ]
+        # # 保存为接口格式用于赋值
+        # motion_files = {m_file: [0, -1] for m_file in motion_files_path_list}
+
+        motion_file = "/home/hypnos/repository/BeyondMimicH/dataset/ref_motion/walk1_subject1.npz"
+
+    else:
+        raise NotImplementedError
+
+    # # load the motion file from the wandb registry
+    # registry_name = args_cli.registry_name
+    # if ":" not in registry_name:  # Check if the registry name includes alias, if not, append ":latest"
+    #     registry_name += ":latest"
+    # import pathlib
+
+    # import wandb
+
+    # api = wandb.Api()
+    # artifact = api.artifact(registry_name)
+    # env_cfg.commands.motion.motion_file = str(pathlib.Path(artifact.download()) / "motion.npz")
+
+    env_cfg.commands.motion.motion_file = motion_file   #*# type: ignore
 
     # specify directory for logging experiments
     log_root_path = os.path.join("logs", "rsl_rl", agent_cfg.experiment_name)
@@ -126,14 +157,14 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
 
     # convert to single-agent instance if required by the RL algorithm
     if isinstance(env.unwrapped, DirectMARLEnv):
-        env = multi_agent_to_single_agent(env)
+        env = multi_agent_to_single_agent(env)   #*# type: ignore
 
     # wrap around environment for rsl-rl
-    env = RslRlVecEnvWrapper(env)
+    env = RslRlVecEnvWrapper(env)   #*# type: ignore
 
     # create runner from rsl-rl
     runner = OnPolicyRunner(
-        env, agent_cfg.to_dict(), log_dir=log_dir, device=agent_cfg.device, registry_name=registry_name
+        env, agent_cfg.to_dict(), log_dir=log_dir, device=agent_cfg.device, # registry_name=registry_name    #*# type: ignore
     )
     # write git state to logs
     runner.add_git_repo_to_log(__file__)
@@ -158,8 +189,15 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     env.close()
 
 
+def dump_pickle(path, obj):
+    """简单封装： mimic 旧版 isaaclab.utils.io.dump_pickle 行为"""
+    # 确保目录存在
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        pickle.dump(obj, f)
+
 if __name__ == "__main__":
     # run the main function
-    main()
+    main()                      # type: ignore
     # close sim app
     simulation_app.close()

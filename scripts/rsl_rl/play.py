@@ -17,7 +17,7 @@ parser.add_argument("--video_length", type=int, default=200, help="Length of the
 parser.add_argument(
     "--disable_fabric", action="store_true", default=False, help="Disable fabric and use USD I/O operations."
 )
-parser.add_argument("--num_envs", type=int, default=None, help="Number of environments to simulate.")
+parser.add_argument("--num_envs", type=int, default=4, help="Number of environments to simulate.")
 parser.add_argument("--task", type=str, default=None, help="Name of the task.")
 parser.add_argument("--motion_file", type=str, default=None, help="Path to the motion file.")
 # append RSL-RL cli arguments
@@ -42,6 +42,8 @@ import gymnasium as gym
 import os
 import pathlib
 import torch
+import json
+import numpy as np 
 
 from rsl_rl.runners import OnPolicyRunner
 
@@ -60,10 +62,11 @@ from isaaclab_tasks.utils.hydra import hydra_task_config
 # Import extensions to set up environment tasks
 import whole_body_tracking.tasks  # noqa: F401
 from whole_body_tracking.utils.exporter import attach_onnx_metadata, export_motion_policy_as_onnx
+import whole_body_tracking.tasks.tracking.mdp as mdp
 
 
 @hydra_task_config(args_cli.task, "rsl_rl_cfg_entry_point")
-def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agent_cfg: RslRlOnPolicyRunnerCfg):
+def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agent_cfg: RslRlOnPolicyRunnerCfg): # type: ignore
     """Play with RSL-RL agent."""
     agent_cfg: RslRlOnPolicyRunnerCfg = cli_args.parse_rsl_rl_cfg(args_cli.task, args_cli)
     env_cfg.scene.num_envs = args_cli.num_envs if args_cli.num_envs is not None else env_cfg.scene.num_envs
@@ -73,42 +76,48 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     log_root_path = os.path.abspath(log_root_path)
 
     if args_cli.wandb_path:
-        import wandb
 
-        run_path = args_cli.wandb_path
+        # import wandb
 
-        api = wandb.Api()
-        if "model" in args_cli.wandb_path:
-            run_path = "/".join(args_cli.wandb_path.split("/")[:-1])
-        wandb_run = api.run(run_path)
-        # loop over files in the run
-        files = [file.name for file in wandb_run.files() if "model" in file.name]
-        # files are all model_xxx.pt find the largest filename
-        if "model" in args_cli.wandb_path:
-            file = args_cli.wandb_path.split("/")[-1]
-        else:
-            file = max(files, key=lambda x: int(x.split("_")[1].split(".")[0]))
+        # run_path = args_cli.wandb_path
 
-        wandb_file = wandb_run.file(str(file))
-        wandb_file.download("./logs/rsl_rl/temp", replace=True)
+        # api = wandb.Api()
+        # if "model" in args_cli.wandb_path:
+        #     run_path = "/".join(args_cli.wandb_path.split("/")[:-1])
+        # wandb_run = api.run(run_path)
+        # # loop over files in the run
+        # files = [file.name for file in wandb_run.files() if "model" in file.name]
+        # # files are all model_xxx.pt find the largest filename
+        # if "model" in args_cli.wandb_path:
+        #     file = args_cli.wandb_path.split("/")[-1]
+        # else:
+        #     file = max(files, key=lambda x: int(x.split("_")[1].split(".")[0]))
 
-        print(f"[INFO]: Loading model checkpoint from: {run_path}/{file}")
-        resume_path = f"./logs/rsl_rl/temp/{file}"
+        # wandb_file = wandb_run.file(str(file))
+        # wandb_file.download("./logs/rsl_rl/temp", replace=True)
 
-        if args_cli.motion_file is not None:
-            print(f"[INFO]: Using motion file from CLI: {args_cli.motion_file}")
-            env_cfg.commands.motion.motion_file = args_cli.motion_file
+        # print(f"[INFO]: Loading model checkpoint from: {run_path}/{file}")
+        # resume_path = f"./logs/rsl_rl/temp/{file}"
 
-        art = next((a for a in wandb_run.used_artifacts() if a.type == "motions"), None)
-        if art is None:
-            print("[WARN] No model artifact found in the run.")
-        else:
-            env_cfg.commands.motion.motion_file = str(pathlib.Path(art.download()) / "motion.npz")
+        # if args_cli.motion_file is not None:
+        #     print(f"[INFO]: Using motion file from CLI: {args_cli.motion_file}")
+        #     env_cfg.commands.motion.motion_file = args_cli.motion_file
+
+        # art = next((a for a in wandb_run.used_artifacts() if a.type == "motions"), None)
+        # if art is None:
+        #     print("[WARN] No model artifact found in the run.")
+        # else:
+        #     env_cfg.commands.motion.motion_file = str(pathlib.Path(art.download()) / "motion.npz")
+
+        raise NotImplementedError
 
     else:
         print(f"[INFO] Loading experiment from directory: {log_root_path}")
         resume_path = get_checkpoint_path(log_root_path, agent_cfg.load_run, agent_cfg.load_checkpoint)
         print(f"[INFO]: Loading model checkpoint from: {resume_path}")
+
+        motion_file = "/home/hypnos/repository/BeyondMimicH/dataset/ref_motion/walk1_subject1.npz"
+        env_cfg.commands.motion.motion_file = motion_file
 
     # create isaac environment
     env = gym.make(args_cli.task, cfg=env_cfg, render_mode="rgb_array" if args_cli.video else None)
@@ -147,7 +156,8 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     export_motion_policy_as_onnx(
         env.unwrapped,
         ppo_runner.alg.policy,
-        normalizer=ppo_runner.obs_normalizer,
+        # normalizer=ppo_runner.obs_normalizer, 
+        normalizer=ppo_runner.alg.policy.actor_obs_normalizer, # 版本更新。ppo_cfg里的empirical_normalization 就对应了 actor_obs_normalization
         path=export_model_dir,
         filename="policy.onnx",
     )
@@ -175,6 +185,6 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
 
 if __name__ == "__main__":
     # run the main function
-    main()
+    main()                  # type: ignore
     # close sim app
     simulation_app.close()
