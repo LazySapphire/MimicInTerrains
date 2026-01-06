@@ -30,6 +30,7 @@ class G1RoughEnvCfg(TrackingEnvCfg):
             "right_elbow_link",
             "right_wrist_yaw_link",
         ]
+        self.commands.motion.terrain_height_mode = "auto"
 
 @configclass
 class G1RoughWoStateEstimationEnvCfg(G1RoughEnvCfg):
@@ -48,6 +49,7 @@ class G1FlatEnvCfg(G1RoughEnvCfg):
         self.scene.terrain.terrain_type = "plane"
         self.scene.terrain.class_type = TerrainImporter
         self.scene.terrain.terrain_generator = None
+        self.commands.motion.terrain_height_mode = "none"
 
 @configclass
 class G1FlatWoStateEstimationEnvCfg(G1FlatEnvCfg):

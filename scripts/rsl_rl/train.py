@@ -112,7 +112,7 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         # # 保存为接口格式用于赋值
         # motion_files = {m_file: [0, -1] for m_file in motion_files_path_list}
 
-        motion_file = "/home/hypnos/repository/BeyondMimicH/dataset/ref_motion/walk1_subject1.npz"
+        motion_file = "/home/hypnos/repository/MimicInTerrains/dataset/ref_motion/walk1_subject1.npz"
 
     else:
         raise NotImplementedError

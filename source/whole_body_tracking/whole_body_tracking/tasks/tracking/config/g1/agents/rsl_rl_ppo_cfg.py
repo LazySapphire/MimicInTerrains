@@ -3,11 +3,11 @@ from isaaclab_rl.rsl_rl import RslRlOnPolicyRunnerCfg, RslRlPpoActorCriticCfg, R
 
 
 @configclass
-class G1FlatPPORunnerCfg(RslRlOnPolicyRunnerCfg):
+class G1RoughPPORunnerCfg(RslRlOnPolicyRunnerCfg):
     num_steps_per_env = 24
     max_iterations = 30000
-    save_interval = 500
-    experiment_name = "g1_flat"
+    save_interval = 5000
+    experiment_name = "g1_rough"
     empirical_normalization = True
     policy = RslRlPpoActorCriticCfg(
         init_noise_std=1.0,
@@ -31,13 +31,19 @@ class G1FlatPPORunnerCfg(RslRlOnPolicyRunnerCfg):
     )
 
 
+@configclass
+class G1FlatPPORunnerCfg(G1RoughPPORunnerCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        self.experiment_name = "g1_flat"
+
 LOW_FREQ_SCALE = 0.5
 
 
-@configclass
-class G1FlatLowFreqPPORunnerCfg(G1FlatPPORunnerCfg):
-    def __post_init__(self):
-        super().__post_init__()
-        self.num_steps_per_env = round(self.num_steps_per_env * LOW_FREQ_SCALE)
-        self.algorithm.gamma = self.algorithm.gamma ** (1 / LOW_FREQ_SCALE)
-        self.algorithm.lam = self.algorithm.lam ** (1 / LOW_FREQ_SCALE)
+# @configclass
+# class G1FlatLowFreqPPORunnerCfg(G1RoughPPORunnerCfg):
+#     def __post_init__(self):
+#         super().__post_init__()
+#         self.num_steps_per_env = round(self.num_steps_per_env * LOW_FREQ_SCALE)
+#         self.algorithm.gamma = self.algorithm.gamma ** (1 / LOW_FREQ_SCALE)
+#         self.algorithm.lam = self.algorithm.lam ** (1 / LOW_FREQ_SCALE)

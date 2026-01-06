@@ -116,7 +116,7 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         resume_path = get_checkpoint_path(log_root_path, agent_cfg.load_run, agent_cfg.load_checkpoint)
         print(f"[INFO]: Loading model checkpoint from: {resume_path}")
 
-        motion_file = "/home/hypnos/repository/BeyondMimicH/dataset/ref_motion/walk1_subject1.npz"
+        motion_file = "/home/hypnos/repository/MimicInTerrains/dataset/ref_motion/walk1_subject1.npz"
         env_cfg.commands.motion.motion_file = motion_file
 
     # create isaac environment

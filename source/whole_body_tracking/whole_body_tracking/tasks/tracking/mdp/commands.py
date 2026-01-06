@@ -109,6 +109,8 @@ class MotionCommand(CommandTerm):
         env_origin_z = self._env.scene.env_origins[:, 2]
         self._ground_height_base = env_origin_z.clone()
         self._ground_height_current = env_origin_z.clone()
+        self._heightfield_query_fn = None
+        self._heightfield_query_mode = None
 
     @property
     def command(self) -> torch.Tensor:  # TODO Consider again if this is the best observation
@@ -339,7 +341,21 @@ class MotionCommand(CommandTerm):
             self._ground_height_current[env_ids] = heights
 
     def _terrain_heights_at_xy(self, xy: torch.Tensor) -> torch.Tensor | None:
-        if self._env.scene.terrain is None:
+        mode = self.cfg.terrain_height_mode
+        if mode == "none":
+            return None
+        terrain = self._env.scene.terrain
+        if terrain is None:
+            return None
+
+        if mode in ("heightfield", "auto"):
+            heights = self._heightfield_heights_at_xy(terrain, xy)
+            if heights is not None:
+                return heights
+            if mode == "heightfield":
+                return None
+
+        if mode not in ("raycast", "auto"):
             return None
         wp_mesh = self._get_terrain_warp_mesh()
         if wp_mesh is None:
@@ -352,6 +368,51 @@ class MotionCommand(CommandTerm):
         ray_dirs[:, 2] = -1.0
         ray_hits = raycast_mesh(ray_starts, ray_dirs, wp_mesh)[0]
         return ray_hits[:, 2]
+
+    def _heightfield_heights_at_xy(self, terrain, xy: torch.Tensor) -> torch.Tensor | None:
+        if self._heightfield_query_fn is not None:
+            return self._call_heightfield_fn(self._heightfield_query_fn, xy, self._heightfield_query_mode)
+
+        for name in ("get_height_at_xy", "get_heights_at_xy", "get_height"):
+            fn = getattr(terrain, name, None)
+            if not callable(fn):
+                continue
+            for mode in ("torch", "cpu", "numpy"):
+                heights = self._call_heightfield_fn(fn, xy, mode)
+                if heights is not None:
+                    self._heightfield_query_fn = fn
+                    self._heightfield_query_mode = mode
+                    return heights
+        return None
+
+    def _call_heightfield_fn(self, fn, xy: torch.Tensor, mode: str | None) -> torch.Tensor | None:
+        if mode == "cpu":
+            arg = xy.detach().cpu()
+        elif mode == "numpy":
+            arg = xy.detach().cpu().numpy()
+        else:
+            arg = xy
+        try:
+            heights = fn(arg)
+        except TypeError:
+            try:
+                heights = fn(arg[:, 0], arg[:, 1])
+            except Exception:
+                return None
+        except Exception:
+            return None
+        return self._to_device_tensor(heights)
+
+    def _to_device_tensor(self, heights) -> torch.Tensor | None:
+        if heights is None:
+            return None
+        if isinstance(heights, torch.Tensor):
+            return heights.to(self.device)
+        if isinstance(heights, np.ndarray):
+            return torch.tensor(heights, device=self.device)
+        if isinstance(heights, (list, tuple)):
+            return torch.tensor(heights, device=self.device)
+        return None
 
     def _get_terrain_warp_mesh(self):
         if hasattr(self, "_terrain_warp_mesh"):
@@ -469,6 +530,8 @@ class MotionCommandCfg(CommandTermCfg):
     velocity_range: dict[str, tuple[float, float]] = {}
 
     joint_position_range: tuple[float, float] = (-0.52, 0.52)
+    # "auto" uses heightfield if available, otherwise raycast.
+    terrain_height_mode: str = "auto"
     terrain_height_ray_start: float = 100.0
 
     adaptive_kernel_size: int = 1
