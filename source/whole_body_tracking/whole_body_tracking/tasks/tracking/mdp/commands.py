@@ -28,6 +28,7 @@ from isaaclab.utils.math import (
     yaw_quat,
 )
 from isaaclab.utils.warp import convert_to_warp_mesh, raycast_mesh
+from whole_body_tracking.tasks.tracking.mdp.terrain_utils import HeightCache
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
@@ -35,8 +36,10 @@ if TYPE_CHECKING:
 
 class MotionLoader:
     def __init__(self, motion_file: str, body_indexes: Sequence[int], device: str = "cpu"):
+        # 负责加载离线动作数据，并将需要的关节/刚体子集投影到指定 device 上。
         assert os.path.isfile(motion_file), f"Invalid file path: {motion_file}"
         data = np.load(motion_file)
+        # 统一将 numpy 数据转成 torch tensor，便于后续与环境状态对齐计算。
         self.fps = data["fps"]
         self.joint_pos = torch.tensor(data["joint_pos"], dtype=torch.float32, device=device)
         self.joint_vel = torch.tensor(data["joint_vel"], dtype=torch.float32, device=device)
@@ -44,23 +47,28 @@ class MotionLoader:
         self._body_quat_w = torch.tensor(data["body_quat_w"], dtype=torch.float32, device=device)
         self._body_lin_vel_w = torch.tensor(data["body_lin_vel_w"], dtype=torch.float32, device=device)
         self._body_ang_vel_w = torch.tensor(data["body_ang_vel_w"], dtype=torch.float32, device=device)
+        # 只保留机器人需要跟踪的 body 索引，减少后续索引开销。
         self._body_indexes = body_indexes
         self.time_step_total = self.joint_pos.shape[0]
 
     @property
     def body_pos_w(self) -> torch.Tensor:
+        # 返回裁剪后的 body 位置序列（世界坐标）。
         return self._body_pos_w[:, self._body_indexes]
 
     @property
     def body_quat_w(self) -> torch.Tensor:
+        # 返回裁剪后的 body 姿态序列（世界坐标）。
         return self._body_quat_w[:, self._body_indexes]
 
     @property
     def body_lin_vel_w(self) -> torch.Tensor:
+        # 返回裁剪后的 body 线速度序列（世界坐标）。
         return self._body_lin_vel_w[:, self._body_indexes]
 
     @property
     def body_ang_vel_w(self) -> torch.Tensor:
+        # 返回裁剪后的 body 角速度序列（世界坐标）。
         return self._body_ang_vel_w[:, self._body_indexes]
 
 
@@ -70,6 +78,7 @@ class MotionCommand(CommandTerm):
     def __init__(self, cfg: MotionCommandCfg, env: ManagerBasedRLEnv):
         super().__init__(cfg, env)
 
+        # 获取机器人实体与锚点索引：锚点用于对齐 motion 与 robot 的坐标系。
         self.robot: Articulation = env.scene[cfg.asset_name]
         self.robot_anchor_body_index = self.robot.body_names.index(self.cfg.anchor_body_name)
         self.motion_anchor_body_index = self.cfg.body_names.index(self.cfg.anchor_body_name)
@@ -77,12 +86,14 @@ class MotionCommand(CommandTerm):
             self.robot.find_bodies(self.cfg.body_names, preserve_order=True)[0], dtype=torch.long, device=self.device
         )
 
+        # 加载动作数据，并初始化当前时间步和缓存的相对位姿。
         self.motion = MotionLoader(self.cfg.motion_file, self.body_indexes, device=self.device)
         self.time_steps = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
         self.body_pos_relative_w = torch.zeros(self.num_envs, len(cfg.body_names), 3, device=self.device)
         self.body_quat_relative_w = torch.zeros(self.num_envs, len(cfg.body_names), 4, device=self.device)
         self.body_quat_relative_w[:, :, 0] = 1.0
 
+        # 自适应采样的时间分箱与核平滑配置，用于偏向失败区间采样。
         self.bin_count = int(self.motion.time_step_total // (1 / (env.cfg.decimation * env.cfg.sim.dt))) + 1
         self.bin_failed_count = torch.zeros(self.bin_count, dtype=torch.float, device=self.device)
         self._current_bin_failed = torch.zeros(self.bin_count, dtype=torch.float, device=self.device)
@@ -91,6 +102,7 @@ class MotionCommand(CommandTerm):
         )
         self.kernel = self.kernel / self.kernel.sum()
 
+        # 评估指标缓冲区：跟踪锚点/全身/关节误差和采样分布信息。
         self.metrics["error_anchor_pos"] = torch.zeros(self.num_envs, device=self.device)
         self.metrics["error_anchor_rot"] = torch.zeros(self.num_envs, device=self.device)
         self.metrics["error_anchor_lin_vel"] = torch.zeros(self.num_envs, device=self.device)
@@ -103,29 +115,40 @@ class MotionCommand(CommandTerm):
         self.metrics["sampling_top1_prob"] = torch.zeros(self.num_envs, device=self.device)
         self.metrics["sampling_top1_bin"] = torch.zeros(self.num_envs, device=self.device)
 
+        # 记录 motion 原点在 XY 平面上的偏移，用于把动作放置到每个环境原点附近。
         self._motion_xy_offset = torch.zeros(self.num_envs, 2, device=self.device)
         self._motion_xy_offset[:] = self.motion.body_pos_w[self.time_steps, self.motion_anchor_body_index][:, :2]
 
+        # 记录地面高度基准与当前值，用于把 motion 与地形对齐。
         env_origin_z = self._env.scene.env_origins[:, 2]
         self._ground_height_base = env_origin_z.clone()
         self._ground_height_current = env_origin_z.clone()
         self._heightfield_query_fn = None
         self._heightfield_query_mode = None
+        self._height_cache = HeightCache(
+            resolution=self.cfg.terrain_height_cache_resolution,
+            ray_start=self.cfg.terrain_height_ray_start,
+            device=self.device,
+        )
 
     @property
     def command(self) -> torch.Tensor:  # TODO Consider again if this is the best observation
+        # command 由目标关节位置和速度拼接，供策略端使用。
         return torch.cat([self.joint_pos, self.joint_vel], dim=1)
 
     @property
     def joint_pos(self) -> torch.Tensor:
+        # 当前时间步的目标关节位置。
         return self.motion.joint_pos[self.time_steps]
 
     @property
     def joint_vel(self) -> torch.Tensor:
+        # 当前时间步的目标关节速度。
         return self.motion.joint_vel[self.time_steps]
 
     @property
     def body_pos_w(self) -> torch.Tensor:
+        # motion 的 body 位置需要平移到当前环境原点，并加上地面高度偏移。
         body_pos = self.motion.body_pos_w[self.time_steps].clone()
         xy_shift = self._env.scene.env_origins[:, :2] - self._motion_xy_offset
         body_pos[..., :2] += xy_shift[:, None, :]
@@ -134,73 +157,91 @@ class MotionCommand(CommandTerm):
 
     @property
     def body_quat_w(self) -> torch.Tensor:
+        # 当前时间步的目标 body 姿态（世界坐标）。
         return self.motion.body_quat_w[self.time_steps]
 
     @property
     def body_lin_vel_w(self) -> torch.Tensor:
+        # 当前时间步的目标 body 线速度（世界坐标）。
         return self.motion.body_lin_vel_w[self.time_steps]
 
     @property
     def body_ang_vel_w(self) -> torch.Tensor:
+        # 当前时间步的目标 body 角速度（世界坐标）。
         return self.motion.body_ang_vel_w[self.time_steps]
 
     @property
     def anchor_pos_w(self) -> torch.Tensor:
+        # motion 的锚点位置（世界坐标）。
         return self.body_pos_w[:, self.motion_anchor_body_index]
 
     @property
     def anchor_quat_w(self) -> torch.Tensor:
+        # motion 的锚点姿态（世界坐标）。
         return self.motion.body_quat_w[self.time_steps, self.motion_anchor_body_index]
 
     @property
     def anchor_lin_vel_w(self) -> torch.Tensor:
+        # motion 的锚点线速度（世界坐标）。
         return self.motion.body_lin_vel_w[self.time_steps, self.motion_anchor_body_index]
 
     @property
     def anchor_ang_vel_w(self) -> torch.Tensor:
+        # motion 的锚点角速度（世界坐标）。
         return self.motion.body_ang_vel_w[self.time_steps, self.motion_anchor_body_index]
 
     @property
     def robot_joint_pos(self) -> torch.Tensor:
+        # 当前机器人关节位置（来自仿真状态）。
         return self.robot.data.joint_pos
 
     @property
     def robot_joint_vel(self) -> torch.Tensor:
+        # 当前机器人关节速度（来自仿真状态）。
         return self.robot.data.joint_vel
 
     @property
     def robot_body_pos_w(self) -> torch.Tensor:
+        # 当前机器人 body 位置（裁剪到 body_indexes）。
         return self.robot.data.body_pos_w[:, self.body_indexes]
 
     @property
     def robot_body_quat_w(self) -> torch.Tensor:
+        # 当前机器人 body 姿态（裁剪到 body_indexes）。
         return self.robot.data.body_quat_w[:, self.body_indexes]
 
     @property
     def robot_body_lin_vel_w(self) -> torch.Tensor:
+        # 当前机器人 body 线速度（裁剪到 body_indexes）。
         return self.robot.data.body_lin_vel_w[:, self.body_indexes]
 
     @property
     def robot_body_ang_vel_w(self) -> torch.Tensor:
+        # 当前机器人 body 角速度（裁剪到 body_indexes）。
         return self.robot.data.body_ang_vel_w[:, self.body_indexes]
 
     @property
     def robot_anchor_pos_w(self) -> torch.Tensor:
+        # 当前机器人锚点位置。
         return self.robot.data.body_pos_w[:, self.robot_anchor_body_index]
 
     @property
     def robot_anchor_quat_w(self) -> torch.Tensor:
+        # 当前机器人锚点姿态。
         return self.robot.data.body_quat_w[:, self.robot_anchor_body_index]
 
     @property
     def robot_anchor_lin_vel_w(self) -> torch.Tensor:
+        # 当前机器人锚点线速度。
         return self.robot.data.body_lin_vel_w[:, self.robot_anchor_body_index]
 
     @property
     def robot_anchor_ang_vel_w(self) -> torch.Tensor:
+        # 当前机器人锚点角速度。
         return self.robot.data.body_ang_vel_w[:, self.robot_anchor_body_index]
 
     def _update_metrics(self):
+        # 计算目标 motion 与当前机器人状态的误差指标。
         self.metrics["error_anchor_pos"] = torch.norm(self.anchor_pos_w - self.robot_anchor_pos_w, dim=-1)
         self.metrics["error_anchor_rot"] = quat_error_magnitude(self.anchor_quat_w, self.robot_anchor_quat_w)
         self.metrics["error_anchor_lin_vel"] = torch.norm(self.anchor_lin_vel_w - self.robot_anchor_lin_vel_w, dim=-1)
@@ -224,15 +265,17 @@ class MotionCommand(CommandTerm):
         self.metrics["error_joint_vel"] = torch.norm(self.joint_vel - self.robot_joint_vel, dim=-1)
 
     def _adaptive_sampling(self, env_ids: Sequence[int]):
+        # 根据失败统计更新采样分布，并为指定 env 采样新的时间步。
         episode_failed = self._env.termination_manager.terminated[env_ids]  # pyright: ignore[reportAttributeAccessIssue]
         if torch.any(episode_failed):
+            # 将终止发生的时间步映射到 bin，累计失败频次。
             current_bin_index = torch.clamp(
                 (self.time_steps * self.bin_count) // max(self.motion.time_step_total, 1), 0, self.bin_count - 1
             )
             fail_bins = current_bin_index[env_ids][episode_failed]
             self._current_bin_failed[:] = torch.bincount(fail_bins, minlength=self.bin_count)
 
-        # Sample
+        # 结合历史失败统计与均匀分布，形成采样概率并进行平滑。
         sampling_probabilities = self.bin_failed_count + self.cfg.adaptive_uniform_ratio / float(self.bin_count)
         sampling_probabilities = torch.nn.functional.pad(
             sampling_probabilities.unsqueeze(0).unsqueeze(0),
@@ -245,13 +288,14 @@ class MotionCommand(CommandTerm):
 
         sampled_bins = torch.multinomial(sampling_probabilities, len(env_ids), replacement=True)
 
+        # 从采样的 bin 内均匀选择具体时间步，确保覆盖整个动作片段。
         self.time_steps[env_ids] = (
             (sampled_bins + sample_uniform(0.0, 1.0, (len(env_ids),), device=self.device))
             / self.bin_count
             * (self.motion.time_step_total - 1)
         ).long()
 
-        # Metrics
+        # 记录采样分布的熵与 Top-1 信息，用于监控自适应采样效果。
         H = -(sampling_probabilities * (sampling_probabilities + 1e-12).log()).sum()
         H_norm = H / math.log(self.bin_count)
         pmax, imax = sampling_probabilities.max(dim=0)
@@ -262,11 +306,14 @@ class MotionCommand(CommandTerm):
     def _resample_command(self, env_ids: Sequence[int]):
         if len(env_ids) == 0:
             return
+        # 失败自适应采样新的 motion 时间步。
         self._adaptive_sampling(env_ids)
 
+        # 更新 motion 的 XY 偏移，使新的片段对齐当前 env 原点。
         motion_anchor_pos = self.motion.body_pos_w[self.time_steps, self.motion_anchor_body_index]
         self._motion_xy_offset[env_ids] = motion_anchor_pos[env_ids, :2]
 
+        # 读取根节点状态并添加随机扰动（位姿、速度）以增强鲁棒性。
         root_pos = self.motion.body_pos_w[self.time_steps, 0][env_ids].clone()
         root_ori = self.motion.body_quat_w[self.time_steps, 0][env_ids].clone()
         root_lin_vel = self.motion.body_lin_vel_w[self.time_steps, 0][env_ids].clone()
@@ -284,6 +331,7 @@ class MotionCommand(CommandTerm):
         root_lin_vel += rand_samples[:, :3]
         root_ang_vel += rand_samples[:, 3:]
 
+        # 将 root 平移到当前环境原点，并根据地形高度进行 Z 轴修正。
         xy_shift = self._env.scene.env_origins[env_ids, :2] - self._motion_xy_offset[env_ids]
         root_pos[:, :2] += xy_shift
         terrain_heights = self._terrain_heights_at_xy(root_pos[:, :2])
@@ -299,6 +347,7 @@ class MotionCommand(CommandTerm):
         self._ground_height_current[env_ids] = terrain_heights
         self._ground_height_base[env_ids] = terrain_heights
 
+        # 对关节目标做小幅扰动，并在软限制范围内裁剪后写入仿真。
         joint_pos = self.joint_pos.clone()
         joint_vel = self.joint_vel.clone()
 
@@ -314,6 +363,7 @@ class MotionCommand(CommandTerm):
         )
 
     def _update_ground_heights(self, env_ids: Sequence[int] | None = None):
+        # 根据机器人锚点的 XY 坐标查询地面高度，更新当前地面高度缓存。
         if env_ids is None:
             xy = self.robot_anchor_pos_w[:, :2]
         else:
@@ -341,6 +391,7 @@ class MotionCommand(CommandTerm):
             self._ground_height_current[env_ids] = heights
 
     def _terrain_heights_at_xy(self, xy: torch.Tensor) -> torch.Tensor | None:
+        # 统一入口：根据配置选择 heightfield 或 raycast 获取地面高度。
         mode = self.cfg.terrain_height_mode
         if mode == "none":
             return None
@@ -350,6 +401,9 @@ class MotionCommand(CommandTerm):
 
         if mode in ("heightfield", "auto"):
             heights = self._heightfield_heights_at_xy(terrain, xy)
+            if heights is not None:
+                return heights
+            heights = self._height_cache_at_xy(terrain, xy)
             if heights is not None:
                 return heights
             if mode == "heightfield":
@@ -369,7 +423,12 @@ class MotionCommand(CommandTerm):
         ray_hits = raycast_mesh(ray_starts, ray_dirs, wp_mesh)[0]
         return ray_hits[:, 2]
 
+    def _height_cache_at_xy(self, terrain, xy: torch.Tensor) -> torch.Tensor | None:
+        # 使用预先栅格化的地形高度缓存，通过双线性插值查询高度。
+        return self._height_cache.get_heights(terrain, xy, self._get_terrain_warp_mesh, raycast_mesh)
+
     def _heightfield_heights_at_xy(self, terrain, xy: torch.Tensor) -> torch.Tensor | None:
+        # 自动探测 terrain 支持的 API，并缓存可用的查询函数与模式。
         if self._heightfield_query_fn is not None:
             return self._call_heightfield_fn(self._heightfield_query_fn, xy, self._heightfield_query_mode)
 
@@ -386,6 +445,7 @@ class MotionCommand(CommandTerm):
         return None
 
     def _call_heightfield_fn(self, fn, xy: torch.Tensor, mode: str | None) -> torch.Tensor | None:
+        # 根据目标函数的输入类型，转换为 torch/cpu/numpy 再调用。
         if mode == "cpu":
             arg = xy.detach().cpu()
         elif mode == "numpy":
@@ -404,6 +464,7 @@ class MotionCommand(CommandTerm):
         return self._to_device_tensor(heights)
 
     def _to_device_tensor(self, heights) -> torch.Tensor | None:
+        # 将任意返回格式统一转换到当前 device 的 tensor。
         if heights is None:
             return None
         if isinstance(heights, torch.Tensor):
@@ -415,6 +476,7 @@ class MotionCommand(CommandTerm):
         return None
 
     def _get_terrain_warp_mesh(self):
+        # 构建并缓存用于 raycast 的 warp mesh；若没有 mesh 则回退到平面。
         if hasattr(self, "_terrain_warp_mesh"):
             return self._terrain_warp_mesh
         mesh_prim_path = self._env.scene.terrain.cfg.prim_path
@@ -442,11 +504,13 @@ class MotionCommand(CommandTerm):
         return self._terrain_warp_mesh
 
     def _update_command(self):
+        # 每步更新：刷新地面高度 -> 时间步递增 -> 可能重采样 -> 对齐相对位姿。
         self._update_ground_heights()
         self.time_steps += 1
         env_ids = torch.where(self.time_steps >= self.motion.time_step_total)[0]
         self._resample_command(env_ids)  # type: ignore 
 
+        # 将目标 motion 通过锚点对齐到当前机器人锚点的朝向与位置。
         anchor_pos_w_repeat = self.anchor_pos_w[:, None, :].repeat(1, len(self.cfg.body_names), 1)
         anchor_quat_w_repeat = self.anchor_quat_w[:, None, :].repeat(1, len(self.cfg.body_names), 1)
         robot_anchor_pos_w_repeat = self.robot_anchor_pos_w[:, None, :].repeat(1, len(self.cfg.body_names), 1)
@@ -459,12 +523,14 @@ class MotionCommand(CommandTerm):
         self.body_quat_relative_w = quat_mul(delta_ori_w, self.body_quat_w)
         self.body_pos_relative_w = delta_pos_w + quat_apply(delta_ori_w, self.body_pos_w - anchor_pos_w_repeat)
 
+        # 更新失败分箱的指数滑动平均，并清空当前累积。
         self.bin_failed_count = (
             self.cfg.adaptive_alpha * self._current_bin_failed + (1 - self.cfg.adaptive_alpha) * self.bin_failed_count
         )
         self._current_bin_failed.zero_()
 
     def _set_debug_vis_impl(self, debug_vis: bool):
+        # 根据开关创建或隐藏可视化标记。
         if debug_vis:
             if not hasattr(self, "current_anchor_visualizer"):
                 self.current_anchor_visualizer = VisualizationMarkers(
@@ -503,6 +569,7 @@ class MotionCommand(CommandTerm):
                     self.goal_body_visualizers[i].set_visibility(False)
 
     def _debug_vis_callback(self, event):
+        # 每帧刷新可视化：当前机器人姿态 vs 目标 motion 姿态。
         if not self.robot.is_initialized:
             return
 
@@ -533,6 +600,8 @@ class MotionCommandCfg(CommandTermCfg):
     # "auto" uses heightfield if available, otherwise raycast.
     terrain_height_mode: str = "auto"
     terrain_height_ray_start: float = 100.0
+    # 栅格化地形高度缓存的分辨率（米）。None 或 <=0 表示禁用缓存。
+    terrain_height_cache_resolution: float | None = 0.05
 
     adaptive_kernel_size: int = 1
     adaptive_lambda: float = 0.8

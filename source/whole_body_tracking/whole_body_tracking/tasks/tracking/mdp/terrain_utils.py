@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 import torch
@@ -69,3 +70,174 @@ def get_flat_env_mask(terrain: TerrainImporter, flat_cols: list[int]) -> torch.T
 
     flat_cols_tensor = torch.tensor(flat_cols, device=terrain.terrain_types.device, dtype=torch.long)
     return torch.isin(terrain.terrain_types, flat_cols_tensor)
+
+
+def compute_terrain_bounds(terrain: TerrainImporter) -> tuple[float, float, float, float] | None:
+    """Compute terrain bounds in world coordinates for cache sampling."""
+    generator_cfg = getattr(terrain.cfg, "terrain_generator", None)
+    if generator_cfg is not None:
+        size_x = generator_cfg.size[0] * generator_cfg.num_rows
+        size_y = generator_cfg.size[1] * generator_cfg.num_cols
+        border = generator_cfg.border_width
+        min_x = -size_x * 0.5 - border
+        max_x = size_x * 0.5 + border
+        min_y = -size_y * 0.5 - border
+        max_y = size_y * 0.5 + border
+        return (float(min_x), float(max_x), float(min_y), float(max_y))
+
+    if terrain.env_origins is None:
+        return None
+    origins = terrain.env_origins
+    min_x = origins[:, 0].min().item()
+    max_x = origins[:, 0].max().item()
+    min_y = origins[:, 1].min().item()
+    max_y = origins[:, 1].max().item()
+    spacing = getattr(terrain.cfg, "env_spacing", None)
+    if spacing is not None:
+        pad = 0.5 * float(spacing)
+        min_x -= pad
+        max_x += pad
+        min_y -= pad
+        max_y += pad
+    return (float(min_x), float(max_x), float(min_y), float(max_y))
+
+
+def query_height_cache(cache: dict[str, torch.Tensor | float | int], xy: torch.Tensor) -> torch.Tensor:
+    """Query cached heightfield with bilinear interpolation."""
+    heights = cache["heights"]
+    assert isinstance(heights, torch.Tensor)
+    res = float(cache["resolution"])
+    inv_res = float(cache.get("inv_resolution", 1.0 / res))
+    min_x = float(cache["min_x"])
+    min_y = float(cache["min_y"])
+    size_x = int(cache.get("size_x", heights.shape[1]))
+    size_y = int(cache.get("size_y", heights.shape[0]))
+
+    ix = (xy[:, 0] - min_x) * inv_res
+    iy = (xy[:, 1] - min_y) * inv_res
+    x0 = torch.floor(ix).long()
+    y0 = torch.floor(iy).long()
+    x1 = x0 + 1
+    y1 = y0 + 1
+
+    valid = (x0 >= 0) & (y0 >= 0) & (x1 < size_x) & (y1 < size_y)
+    if not torch.any(valid):
+        return torch.full((xy.shape[0],), float("inf"), device=xy.device)
+
+    x0c = x0.clamp(0, size_x - 1)
+    x1c = x1.clamp(0, size_x - 1)
+    y0c = y0.clamp(0, size_y - 1)
+    y1c = y1.clamp(0, size_y - 1)
+
+    h00 = heights[y0c, x0c]
+    h10 = heights[y0c, x1c]
+    h01 = heights[y1c, x0c]
+    h11 = heights[y1c, x1c]
+
+    wx = (ix - x0.to(ix.dtype)).clamp(0.0, 1.0)
+    wy = (iy - y0.to(iy.dtype)).clamp(0.0, 1.0)
+    h0 = h00 * (1.0 - wx) + h10 * wx
+    h1 = h01 * (1.0 - wx) + h11 * wx
+    h = h0 * (1.0 - wy) + h1 * wy
+
+    h = h.clone()
+    h[~valid] = float("inf")
+    return h
+
+
+class HeightCache:
+    """静态地形高度缓存。
+
+    使用说明：
+    - 初始化时传入网格分辨率（米）与射线起始高度。
+    - 每次调用 `get_heights` 会在首次访问时构建缓存，之后使用双线性插值返回高度。
+    - 若缓存不可用或被禁用，则返回 None，由上层逻辑决定回退策略。
+
+    注意事项：
+    - 仅适用于“地形静态且无悬空结构”的场景；地形变化后需调用 reset 重新构建。
+    - `resolution` 越小精度越高，但内存占用与构建时间线性上升。
+    - 查询范围外的坐标返回 `inf`，上层应进行兜底处理。
+    - `raycast_fn` 与 `get_mesh_fn` 需保证与环境坐标系一致。
+    """
+
+    def __init__(
+        self,
+        resolution: float | None,
+        ray_start: float,
+        device: str,
+        chunk_size: int = 250_000,
+    ):
+        self._resolution = resolution
+        self._ray_start = ray_start
+        self._device = device
+        self._chunk_size = chunk_size
+        self._cache: dict[str, torch.Tensor | float | int] | None = None
+        self._available: bool | None = None
+
+    def reset(self) -> None:
+        """清理缓存状态，下一次查询会重新构建。"""
+        self._cache = None
+        self._available = None
+
+    def get_heights(
+        self,
+        terrain: TerrainImporter,
+        xy: torch.Tensor,
+        get_mesh_fn: Callable[[], object | None],
+        raycast_fn: Callable[[torch.Tensor, torch.Tensor, object], tuple[torch.Tensor, object | None, object | None, object | None]],
+    ) -> torch.Tensor | None:
+        """获取输入 XY 坐标的地面高度（若缓存可用）。"""
+        if self._resolution is None or self._resolution <= 0.0:
+            return None
+        if self._available is False:
+            return None
+        if self._cache is None:
+            if not self._build_cache(terrain, get_mesh_fn, raycast_fn):
+                self._available = False
+                return None
+        return query_height_cache(self._cache, xy)
+
+    def _build_cache(
+        self,
+        terrain: TerrainImporter,
+        get_mesh_fn: Callable[[], object | None],
+        raycast_fn: Callable[[torch.Tensor, torch.Tensor, object], tuple[torch.Tensor, object | None, object | None, object | None]],
+    ) -> bool:
+        bounds = compute_terrain_bounds(terrain)
+        if bounds is None:
+            return False
+        min_x, max_x, min_y, max_y = bounds
+
+        mesh = get_mesh_fn()
+        if mesh is None:
+            return False
+
+        resolution = float(self._resolution)
+        xs = torch.arange(min_x, max_x + resolution, resolution, device=self._device)
+        ys = torch.arange(min_y, max_y + resolution, resolution, device=self._device)
+        grid_y, grid_x = torch.meshgrid(ys, xs, indexing="ij")
+        grid_xy = torch.stack([grid_x.reshape(-1), grid_y.reshape(-1)], dim=-1)
+
+        heights = torch.empty(grid_xy.shape[0], device=self._device)
+        for start in range(0, grid_xy.shape[0], self._chunk_size):
+            end = min(start + self._chunk_size, grid_xy.shape[0])
+            ray_starts = torch.zeros((end - start, 3), device=self._device)
+            ray_starts[:, :2] = grid_xy[start:end]
+            ray_starts[:, 2] = self._ray_start
+            ray_dirs = torch.zeros_like(ray_starts)
+            ray_dirs[:, 2] = -1.0
+            ray_hits = raycast_fn(ray_starts, ray_dirs, mesh)[0]
+            heights[start:end] = ray_hits[:, 2]
+
+        heights = heights.view(len(ys), len(xs))
+        self._cache = {
+            "min_x": float(min_x),
+            "min_y": float(min_y),
+            "resolution": float(resolution),
+            "inv_resolution": float(1.0 / resolution),
+            "size_x": int(len(xs)),
+            "size_y": int(len(ys)),
+            "heights": heights,
+        }
+        self._available = True
+        return True

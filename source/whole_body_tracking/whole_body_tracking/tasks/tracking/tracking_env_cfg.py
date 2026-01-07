@@ -39,6 +39,9 @@ VELOCITY_RANGE = {
     "yaw": (-0.78, 0.78),
 }
 
+# 地形高度缓存精度（米），用于地面高度快速查询。
+TERRAIN_HEIGHT_CACHE_RESOLUTION = 0.05
+
 # 不同地形的数量占比
 PROPOTION_TERRAIN_FLAT      = 0.25
 PROPOTION_TERRAIN_UNEVEN    = 0.125
@@ -187,6 +190,7 @@ class CommandsCfg:
         },
         velocity_range=VELOCITY_RANGE,
         joint_position_range=(-0.1, 0.1),
+        terrain_height_cache_resolution=TERRAIN_HEIGHT_CACHE_RESOLUTION,
     )
 
 
