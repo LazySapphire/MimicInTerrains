@@ -532,40 +532,46 @@ class MotionCommand(CommandTerm):
     def _set_debug_vis_impl(self, debug_vis: bool):
         # 根据开关创建或隐藏可视化标记。
         if debug_vis:
-            if not hasattr(self, "current_anchor_visualizer"):
+            if self.cfg.show_robot_debug_vis and not hasattr(self, "current_anchor_visualizer"):
                 self.current_anchor_visualizer = VisualizationMarkers(
                     self.cfg.anchor_visualizer_cfg.replace(prim_path="/Visuals/Command/current/anchor")  # type: ignore 
                 )
-                self.goal_anchor_visualizer = VisualizationMarkers(
-                    self.cfg.anchor_visualizer_cfg.replace(prim_path="/Visuals/Command/goal/anchor")  # type: ignore 
-                )
-
                 self.current_body_visualizers = []
-                self.goal_body_visualizers = []
                 for name in self.cfg.body_names:
                     self.current_body_visualizers.append(
                         VisualizationMarkers(
                             self.cfg.body_visualizer_cfg.replace(prim_path="/Visuals/Command/current/" + name)  # type: ignore 
                         )
                     )
+            if not hasattr(self, "goal_anchor_visualizer"):
+                self.goal_anchor_visualizer = VisualizationMarkers(
+                    self.cfg.anchor_visualizer_cfg.replace(prim_path="/Visuals/Command/goal/anchor")  # type: ignore 
+                )
+                self.goal_body_visualizers = []
+                for name in self.cfg.body_names:
                     self.goal_body_visualizers.append(
                         VisualizationMarkers(
                             self.cfg.body_visualizer_cfg.replace(prim_path="/Visuals/Command/goal/" + name)  # type: ignore 
                         )
                     )
 
-            self.current_anchor_visualizer.set_visibility(True)
-            self.goal_anchor_visualizer.set_visibility(True)
-            for i in range(len(self.cfg.body_names)):
-                self.current_body_visualizers[i].set_visibility(True)
-                self.goal_body_visualizers[i].set_visibility(True)
+            if self.cfg.show_robot_debug_vis and hasattr(self, "current_anchor_visualizer"):
+                self.current_anchor_visualizer.set_visibility(True)
+                for i in range(len(self.cfg.body_names)):
+                    self.current_body_visualizers[i].set_visibility(True)
+            if hasattr(self, "goal_anchor_visualizer"):
+                self.goal_anchor_visualizer.set_visibility(True)
+                for i in range(len(self.cfg.body_names)):
+                    self.goal_body_visualizers[i].set_visibility(True)
 
         else:
             if hasattr(self, "current_anchor_visualizer"):
                 self.current_anchor_visualizer.set_visibility(False)
-                self.goal_anchor_visualizer.set_visibility(False)
                 for i in range(len(self.cfg.body_names)):
                     self.current_body_visualizers[i].set_visibility(False)
+            if hasattr(self, "goal_anchor_visualizer"):
+                self.goal_anchor_visualizer.set_visibility(False)
+                for i in range(len(self.cfg.body_names)):
                     self.goal_body_visualizers[i].set_visibility(False)
 
     def _debug_vis_callback(self, event):
@@ -573,12 +579,14 @@ class MotionCommand(CommandTerm):
         if not self.robot.is_initialized:
             return
 
-        self.current_anchor_visualizer.visualize(self.robot_anchor_pos_w, self.robot_anchor_quat_w)
-        self.goal_anchor_visualizer.visualize(self.anchor_pos_w, self.anchor_quat_w)
-
-        for i in range(len(self.cfg.body_names)):
-            self.current_body_visualizers[i].visualize(self.robot_body_pos_w[:, i], self.robot_body_quat_w[:, i])
-            self.goal_body_visualizers[i].visualize(self.body_pos_relative_w[:, i], self.body_quat_relative_w[:, i])
+        if self.cfg.show_robot_debug_vis and hasattr(self, "current_anchor_visualizer"):
+            self.current_anchor_visualizer.visualize(self.robot_anchor_pos_w, self.robot_anchor_quat_w)
+            for i in range(len(self.cfg.body_names)):
+                self.current_body_visualizers[i].visualize(self.robot_body_pos_w[:, i], self.robot_body_quat_w[:, i])
+        if hasattr(self, "goal_anchor_visualizer"):
+            self.goal_anchor_visualizer.visualize(self.anchor_pos_w, self.anchor_quat_w)
+            for i in range(len(self.cfg.body_names)):
+                self.goal_body_visualizers[i].visualize(self.body_pos_relative_w[:, i], self.body_quat_relative_w[:, i])
 
 
 @configclass
@@ -592,6 +600,8 @@ class MotionCommandCfg(CommandTermCfg):
     motion_file: str = MISSING  # type: ignore 
     anchor_body_name: str = MISSING  # type: ignore 
     body_names: list[str] = MISSING  # type: ignore 
+
+    show_robot_debug_vis: bool = True
 
     pose_range: dict[str, tuple[float, float]] = {}
     velocity_range: dict[str, tuple[float, float]] = {}
