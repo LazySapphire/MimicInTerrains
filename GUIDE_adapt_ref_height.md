@@ -1,0 +1,56 @@
+# GUIDE_adapt_ref_height
+
+This document tracks the step-by-step design for the "adapt reference height" feature.
+
+## Goal
+- Compute CoM (center of mass) XY position and XY velocity.
+- Use Capture Point (CP) during each command cycle (motion resample).
+- Enable for Rough config, disable for Flat config.
+
+## Step 1 (done)
+- CoM XY is computed from per-body CoM positions weighted by per-body mass.
+- Per-body masses are cached per environment and refreshed on resample when needed.
+- CoM XY velocity uses mass-weighted `body_com_vel_w` (instantaneous COM velocity).
+- CP formula: `r_cp_xy = r_com_xy + (alpha / omega) * v_com_xy`.
+- `omega = sqrt(g / z_c)`; `z_c` uses G1 init_state Z.
+
+## Step 2 (done)
+- Added foot support weight computation based on vertical contact forces.
+- Formula:
+  - `lambda_r = c + (1 - 2c) * FzR / (FzL + FzR + epsilon)`
+  - `lambda_l = 1 - lambda_r`
+- Defaults: `epsilon = 0.001`, `single_support_min_weight (c) = 0.1`.
+- Default foot body names: `left_ankle_roll_link`, `right_ankle_roll_link`.
+- Forces use `ContactSensor.data.net_forces_w` (world frame) and take Z component.
+
+## Step 3 (done)
+- Added distance-based weights from foot XY positions to CP.
+- Formula:
+  - `d_R = |p_R_xy - r_cp_xy|`, `d_L = |p_L_xy - r_cp_xy|`
+  - `s_R = 1 / (d_R + d0)`, `s_L = 1 / (d_L + d0)`
+  - `w_R = c + (1 - 2c) * s_R / (s_L + s_R + epsilon)`
+  - `w_L = 1 - w_R`
+- Defaults: `d0 = 0.05`, `min_distance_weight (c) = 0.1`.
+- Foot positions come from `asset.data.body_pos_w` and use XY components.
+
+## Full Plan and Status
+- Step 1: compute CP from CoM. (done)
+- Step 2: compute support weights from foot contact forces. (done)
+- Step 3: compute distance weights from foot XY distance to CP. (done)
+- Step 4: fuse weights by a chosen rule. (pending)
+- Step 5: compute per-foot reference terrain height from foot ground-projection. (pending)
+- Step 6: weight heights to get a single reference height residual. (pending)
+- Step 7: apply height residual to reference trajectory. (pending)
+
+## Code Touchpoints
+- `source/whole_body_tracking/whole_body_tracking/tasks/tracking/mdp/commands.py`
+  - Stores body masses per env and computes CoM + CP at resample.
+  - New config flags for adapt_ref_height/CP params.
+- `source/whole_body_tracking/whole_body_tracking/tasks/tracking/mdp/adapt_ref_height.py`
+  - `compute_foot_support_weights` provides lambda_L/lambda_R.
+  - `get_foot_contact_forces_z` reads foot Fz from contact sensor.
+  - `compute_distance_weights` provides distance-based weights.
+  - `get_foot_positions_xy` reads foot XY positions from the robot.
+- `source/whole_body_tracking/whole_body_tracking/tasks/tracking/config/g1/terrain_env_cfg.py`
+  - Rough: enable CP and set `capture_point_height`.
+  - Flat: disable CP.

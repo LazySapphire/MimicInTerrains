@@ -31,6 +31,8 @@ class G1RoughEnvCfg(TrackingEnvCfg):
             "right_wrist_yaw_link",
         ]
         self.commands.motion.terrain_height_mode = "auto"
+        self.commands.motion.adapt_ref_height = True
+        self.commands.motion.capture_point_height = G1_CYLINDER_CFG.init_state.pos[2]
 
 @configclass
 class G1RoughWoStateEstimationEnvCfg(G1RoughEnvCfg):
@@ -50,6 +52,7 @@ class G1FlatEnvCfg(G1RoughEnvCfg):
         self.scene.terrain.class_type = TerrainImporter
         self.scene.terrain.terrain_generator = None
         self.commands.motion.terrain_height_mode = "none"
+        self.commands.motion.adapt_ref_height = False
 
 @configclass
 class G1FlatWoStateEstimationEnvCfg(G1FlatEnvCfg):

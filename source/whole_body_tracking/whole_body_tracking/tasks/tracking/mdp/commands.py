@@ -130,6 +130,16 @@ class MotionCommand(CommandTerm):
             ray_start=self.cfg.terrain_height_ray_start,
             device=self.device,
         )
+        self._body_masses = torch.zeros(self.num_envs, self.robot.num_bodies, device=self.device)
+        self._body_mass_valid = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        self._com_pos_xy = torch.zeros(self.num_envs, 2, device=self.device)
+        self._com_vel_xy = torch.zeros(self.num_envs, 2, device=self.device)
+        self._capture_point_xy = torch.zeros(self.num_envs, 2, device=self.device)
+        self._capture_point_omega = None
+        if self.cfg.capture_point_height is not None and self.cfg.capture_point_height > 0.0:
+            self._capture_point_omega = math.sqrt(
+                self.cfg.capture_point_gravity / self.cfg.capture_point_height
+            )
 
     @property
     def command(self) -> torch.Tensor:  # TODO Consider again if this is the best observation
@@ -240,6 +250,60 @@ class MotionCommand(CommandTerm):
         # 当前机器人锚点角速度。
         return self.robot.data.body_ang_vel_w[:, self.robot_anchor_body_index]
 
+    @property
+    def com_pos_xy(self) -> torch.Tensor:
+        # 机器人质心水平位置（世界坐标）。
+        return self._com_pos_xy
+
+    @property
+    def com_vel_xy(self) -> torch.Tensor:
+        # 机器人质心水平速度（世界坐标）。
+        return self._com_vel_xy
+
+    @property
+    def capture_point_xy(self) -> torch.Tensor:
+        # 捕获点 (CP) 水平位置（世界坐标）。
+        return self._capture_point_xy
+
+    def _refresh_body_masses(self, env_ids: torch.Tensor) -> None:
+        # 从 PhysX 读取 body 质量并缓存（按环境存储）。
+        masses = self.robot.root_physx_view.get_masses()
+        if not isinstance(masses, torch.Tensor):
+            masses = torch.tensor(masses)
+        if masses.device != self.device:
+            masses = masses.to(self.device)
+        self._body_masses[env_ids] = masses[env_ids]
+        self._body_mass_valid[env_ids] = True
+
+    def _update_adapt_ref_height(self, env_ids: torch.Tensor) -> None:
+        # 在命令重采样时计算 COM 与 Capture Point。
+        if not self.cfg.adapt_ref_height:
+            return
+        if self._capture_point_omega is None:
+            return
+        if env_ids.numel() == 0:
+            return
+        env_ids = env_ids.to(self.device)
+
+        missing = ~self._body_mass_valid[env_ids]
+        if missing.any():
+            self._refresh_body_masses(env_ids[missing])
+
+        body_com_pos_w = self.robot.data.body_com_pos_w[env_ids]
+        body_com_vel_w = self.robot.data.body_com_vel_w[env_ids]
+        masses = self._body_masses[env_ids]
+        total_mass = masses.sum(dim=1, keepdim=True).clamp(min=1.0e-6)
+        com_pos = (body_com_pos_w * masses[..., None]).sum(dim=1) / total_mass
+        com_vel = (body_com_vel_w[..., :3] * masses[..., None]).sum(dim=1) / total_mass
+
+        com_pos_xy = com_pos[:, :2]
+        com_vel_xy = com_vel[:, :2]
+        self._com_pos_xy[env_ids] = com_pos_xy
+        self._com_vel_xy[env_ids] = com_vel_xy
+
+        scale = self.cfg.capture_point_alpha / self._capture_point_omega
+        self._capture_point_xy[env_ids] = com_pos_xy + scale * com_vel_xy
+
     def _update_metrics(self):
         # 计算目标 motion 与当前机器人状态的误差指标。
         self.metrics["error_anchor_pos"] = torch.norm(self.anchor_pos_w - self.robot_anchor_pos_w, dim=-1)
@@ -263,6 +327,14 @@ class MotionCommand(CommandTerm):
 
         self.metrics["error_joint_pos"] = torch.norm(self.joint_pos - self.robot_joint_pos, dim=-1)
         self.metrics["error_joint_vel"] = torch.norm(self.joint_vel - self.robot_joint_vel, dim=-1)
+
+    def reset(self, env_ids: Sequence[int] | None = None) -> dict[str, float]:
+        # 重置缓存，确保随机域下的质量数据不会串用。
+        extras = super().reset(env_ids)
+        if env_ids is None:
+            env_ids = slice(None)
+        self._body_mass_valid[env_ids] = False
+        return extras
 
     def _adaptive_sampling(self, env_ids: Sequence[int]):
         # 根据失败统计更新采样分布，并为指定 env 采样新的时间步。
@@ -306,6 +378,8 @@ class MotionCommand(CommandTerm):
     def _resample_command(self, env_ids: Sequence[int]):
         if len(env_ids) == 0:
             return
+        if self.cfg.adapt_ref_height:
+            self._update_adapt_ref_height(torch.as_tensor(env_ids, device=self.device, dtype=torch.long))
         # 失败自适应采样新的 motion 时间步。
         self._adaptive_sampling(env_ids)
 
@@ -612,6 +686,11 @@ class MotionCommandCfg(CommandTermCfg):
     terrain_height_ray_start: float = 100.0
     # 栅格化地形高度缓存的分辨率（米）。None 或 <=0 表示禁用缓存。
     terrain_height_cache_resolution: float | None = 0.05
+    # Capture Point related settings.
+    adapt_ref_height: bool = False
+    capture_point_alpha: float = 1.0
+    capture_point_gravity: float = 9.81
+    capture_point_height: float | None = None
 
     adaptive_kernel_size: int = 1
     adaptive_lambda: float = 0.8
