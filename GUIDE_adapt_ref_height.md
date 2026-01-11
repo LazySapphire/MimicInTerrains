@@ -53,6 +53,14 @@ This document tracks the step-by-step design for the "adapt reference height" fe
   - `z_terr_ref = w_R * z_R + w_L * z_L`
   - `delta_h = z_terr_ref - z_nom`
 - Default: `z_nom = 0`.
+- Added first-order low-pass filter for height residual:
+  - `H_f(t) = H_f(t-dt) + gamma * (delta_h - H_f(t-dt))`
+  - Default: `gamma = 0.8` (fixed).
+
+## Step 7 (done)
+- Apply filtered height residual to sampled reference trajectory height.
+- Implementation: when adapt_ref_height is enabled, use height residual as the only height offset.
+- On reset, initialize `z_terr_ref` from the anchor-projected terrain height (not 0) to keep consistency.
 
 ## Full Plan and Status
 - Step 1: compute CP from CoM. (done)
@@ -61,7 +69,7 @@ This document tracks the step-by-step design for the "adapt reference height" fe
 - Step 4: fuse weights by a chosen rule. (done)
 - Step 5: compute per-foot reference terrain height from foot ground-projection. (done)
 - Step 6: weight heights to get a single reference height residual. (done)
-- Step 7: apply height residual to reference trajectory. (pending)
+- Step 7: apply height residual to reference trajectory. (done)
 
 ## Code Touchpoints
 - `source/whole_body_tracking/whole_body_tracking/tasks/tracking/mdp/commands.py`
@@ -74,6 +82,7 @@ This document tracks the step-by-step design for the "adapt reference height" fe
   - `get_foot_positions_xy` reads foot XY positions from the robot.
   - `fit_plane_heights_at_xy` fits local plane heights from the height map.
   - `compute_reference_height_and_residual` outputs reference height and residual.
+  - `lowpass_height_residual` provides filtered residual.
 - `source/whole_body_tracking/whole_body_tracking/tasks/tracking/config/g1/terrain_env_cfg.py`
   - Rough: enable CP and set `capture_point_height`.
   - Flat: disable CP.

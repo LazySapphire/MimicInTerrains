@@ -28,6 +28,8 @@ DEFAULT_PLANE_FIT_SAMPLES = 10
 DEFAULT_PLANE_FIT_REG = 1.0e-6
 # 基础地形高度 z_nom（默认使用 0）。
 DEFAULT_NOMINAL_TERRAIN_HEIGHT = 0.0
+# 高度残差一阶低通滤波系数 gamma（固定值）。
+DEFAULT_HEIGHT_RESIDUAL_GAMMA = 0.5
 # 数值稳定项 epsilon（防止分母为零）。
 DEFAULT_EPSILON = 1.0e-3
 
@@ -105,11 +107,14 @@ def get_foot_contact_forces_z(
     sensor_cfg: SceneEntityCfg,
     left_foot_body_name: str = "left_ankle_roll_link",
     right_foot_body_name: str = "right_ankle_roll_link",
+    env_ids: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Return per-env vertical contact forces for left/right foot bodies."""
     contact_sensor: ContactSensor = env.scene.sensors[sensor_cfg.name]
     left_id, right_id = _resolve_foot_body_ids(contact_sensor, left_foot_body_name, right_foot_body_name)
     net_forces_w = contact_sensor.data.net_forces_w
+    if env_ids is not None:
+        net_forces_w = net_forces_w[env_ids]
     return net_forces_w[:, left_id, 2], net_forces_w[:, right_id, 2]
 
 
@@ -118,11 +123,14 @@ def get_foot_positions_xy(
     asset_cfg: SceneEntityCfg,
     left_foot_body_name: str = "left_ankle_roll_link",
     right_foot_body_name: str = "right_ankle_roll_link",
+    env_ids: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Return per-env foot XY positions in world frame."""
     asset = env.scene[asset_cfg.name]
     left_id, right_id = _resolve_robot_foot_body_ids(asset, left_foot_body_name, right_foot_body_name)
     body_pos_w = asset.data.body_pos_w
+    if env_ids is not None:
+        body_pos_w = body_pos_w[env_ids]
     return body_pos_w[:, left_id, :2], body_pos_w[:, right_id, :2]
 
 
@@ -183,6 +191,7 @@ def compute_foot_plane_heights_from_robot(
     radius: float = DEFAULT_PLANE_FIT_RADIUS,
     num_samples: int = DEFAULT_PLANE_FIT_SAMPLES,
     reg: float = DEFAULT_PLANE_FIT_REG,
+    env_ids: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor | None, torch.Tensor | None]:
     """根据足部投影点拟合平面，返回左右脚参考高度."""
     foot_pos_l_xy, foot_pos_r_xy = get_foot_positions_xy(
@@ -190,6 +199,7 @@ def compute_foot_plane_heights_from_robot(
         asset_cfg,
         left_foot_body_name=left_foot_body_name,
         right_foot_body_name=right_foot_body_name,
+        env_ids=env_ids,
     )
     z_l = fit_plane_heights_at_xy(
         height_query_fn,
@@ -249,6 +259,7 @@ def compute_foot_support_weights_from_sensor(
     right_foot_body_name: str = "right_ankle_roll_link",
     single_support_min_weight: float = DEFAULT_SINGLE_SUPPORT_MIN_WEIGHT,
     epsilon: float = DEFAULT_EPSILON,
+    env_ids: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute support weights from the contact sensor and foot body names."""
     force_z_l, force_z_r = get_foot_contact_forces_z(
@@ -256,6 +267,7 @@ def compute_foot_support_weights_from_sensor(
         sensor_cfg,
         left_foot_body_name=left_foot_body_name,
         right_foot_body_name=right_foot_body_name,
+        env_ids=env_ids,
     )
     return compute_foot_support_weights(
         force_z_l, force_z_r, single_support_min_weight=single_support_min_weight, epsilon=epsilon
@@ -272,6 +284,7 @@ def compute_distance_weights_from_robot(
     min_distance: float = DEFAULT_MIN_DISTANCE,
     min_distance_weight: float = DEFAULT_MIN_DISTANCE_WEIGHT,
     epsilon: float = DEFAULT_EPSILON,
+    env_ids: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute distance weights using robot foot XY positions and capture point."""
     foot_pos_l_xy, foot_pos_r_xy = get_foot_positions_xy(
@@ -279,6 +292,7 @@ def compute_distance_weights_from_robot(
         asset_cfg,
         left_foot_body_name=left_foot_body_name,
         right_foot_body_name=right_foot_body_name,
+        env_ids=env_ids,
     )
     return compute_distance_weights(
         foot_pos_l_xy,
@@ -318,3 +332,17 @@ def compute_reference_height_and_residual(
     z_ref = weight_r * height_r + weight_l * height_l
     delta_h = z_ref - nominal_height
     return z_ref, delta_h
+
+
+def lowpass_height_residual(
+    delta_h: torch.Tensor | None,
+    prev_filtered: torch.Tensor | None,
+    *,
+    gamma: float = DEFAULT_HEIGHT_RESIDUAL_GAMMA,
+) -> torch.Tensor | None:
+    """对高度残差进行一阶低通滤波。"""
+    if delta_h is None:
+        return None
+    if prev_filtered is None:
+        return delta_h
+    return prev_filtered + gamma * (delta_h - prev_filtered)

@@ -13,7 +13,7 @@ from pxr import UsdGeom
 
 import isaaclab.sim as sim_utils
 from isaaclab.assets import Articulation
-from isaaclab.managers import CommandTerm, CommandTermCfg
+from isaaclab.managers import CommandTerm, CommandTermCfg, SceneEntityCfg
 from isaaclab.markers import VisualizationMarkers, VisualizationMarkersCfg
 from isaaclab.markers.config import FRAME_MARKER_CFG
 from isaaclab.terrains.trimesh.utils import make_plane
@@ -28,6 +28,16 @@ from isaaclab.utils.math import (
     yaw_quat,
 )
 from isaaclab.utils.warp import convert_to_warp_mesh, raycast_mesh
+from whole_body_tracking.tasks.tracking.mdp.adapt_ref_height import (
+    compute_distance_weights,
+    compute_foot_plane_heights_from_robot,
+    compute_foot_support_weights,
+    compute_fused_weights,
+    compute_reference_height_and_residual,
+    get_foot_contact_forces_z,
+    get_foot_positions_xy,
+    lowpass_height_residual,
+)
 from whole_body_tracking.tasks.tracking.mdp.terrain_utils import HeightCache
 
 if TYPE_CHECKING:
@@ -142,6 +152,11 @@ class MotionCommand(CommandTerm):
             self.cfg.capture_point_nominal_terrain_height,
             device=self.device,
         )
+        self._all_env_ids = torch.arange(self.num_envs, device=self.device)
+        self._height_residual_filtered = torch.zeros(self.num_envs, device=self.device)
+        self._height_residual_valid = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        self._adapt_ref_height_sensor_cfg = SceneEntityCfg(self.cfg.adapt_ref_height_contact_sensor)
+        self._adapt_ref_height_asset_cfg = SceneEntityCfg(self.cfg.asset_name)
 
     @property
     def command(self) -> torch.Tensor:  # TODO Consider again if this is the best observation
@@ -278,7 +293,7 @@ class MotionCommand(CommandTerm):
         self._body_mass_valid[env_ids] = True
 
     def _update_adapt_ref_height(self, env_ids: torch.Tensor) -> None:
-        # 在命令重采样时计算 COM 与 Capture Point。
+        # 在命令重采样时计算 COM、Capture Point 及参考高度残差。
         if not self.cfg.adapt_ref_height:
             return
         if env_ids.numel() == 0:
@@ -311,6 +326,54 @@ class MotionCommand(CommandTerm):
         scale = (self.cfg.capture_point_alpha / omega).unsqueeze(-1)
         self._capture_point_xy[env_ids] = com_pos_xy + scale * com_vel_xy
 
+        # 支撑/距离权重融合 -> 参考地形高度 -> 高度残差（一阶低通）。
+        force_z_l, force_z_r = get_foot_contact_forces_z(
+            self._env,
+            self._adapt_ref_height_sensor_cfg,
+            left_foot_body_name=self.cfg.adapt_ref_height_left_foot_body_name,
+            right_foot_body_name=self.cfg.adapt_ref_height_right_foot_body_name,
+            env_ids=env_ids,
+        )
+        weight_sup_l, weight_sup_r = compute_foot_support_weights(force_z_l, force_z_r)
+
+        foot_pos_l_xy, foot_pos_r_xy = get_foot_positions_xy(
+            self._env,
+            self._adapt_ref_height_asset_cfg,
+            left_foot_body_name=self.cfg.adapt_ref_height_left_foot_body_name,
+            right_foot_body_name=self.cfg.adapt_ref_height_right_foot_body_name,
+            env_ids=env_ids,
+        )
+        cp_xy = self._capture_point_xy[env_ids]
+        weight_dist_l, weight_dist_r = compute_distance_weights(foot_pos_l_xy, foot_pos_r_xy, cp_xy)
+
+        weight_l, weight_r = compute_fused_weights(weight_sup_l, weight_sup_r, weight_dist_l, weight_dist_r)
+
+        z_l, z_r = compute_foot_plane_heights_from_robot(
+            self._env,
+            self._adapt_ref_height_asset_cfg,
+            self._terrain_heights_at_xy,
+            left_foot_body_name=self.cfg.adapt_ref_height_left_foot_body_name,
+            right_foot_body_name=self.cfg.adapt_ref_height_right_foot_body_name,
+            env_ids=env_ids,
+        )
+
+        z_ref, delta_h = compute_reference_height_and_residual(
+            z_l,
+            z_r,
+            weight_l,
+            weight_r,
+            nominal_height=self.cfg.capture_point_nominal_terrain_height,
+        )
+        if z_ref is not None:
+            self._terrain_ref_height[env_ids] = z_ref
+        if delta_h is not None:
+            prev_filtered = self._height_residual_filtered[env_ids]
+            filtered = lowpass_height_residual(delta_h, prev_filtered)
+            valid = self._height_residual_valid[env_ids]
+            filtered = torch.where(valid, filtered, delta_h)
+            self._height_residual_filtered[env_ids] = filtered
+            self._height_residual_valid[env_ids] = True
+
     def _update_metrics(self):
         # 计算目标 motion 与当前机器人状态的误差指标。
         self.metrics["error_anchor_pos"] = torch.norm(self.anchor_pos_w - self.robot_anchor_pos_w, dim=-1)
@@ -341,6 +404,48 @@ class MotionCommand(CommandTerm):
         if env_ids is None:
             env_ids = slice(None)
         self._body_mass_valid[env_ids] = False
+        if env_ids == slice(None):
+            self._height_residual_filtered.zero_()
+            self._height_residual_valid.zero_()
+        else:
+            self._height_residual_filtered[env_ids] = 0.0
+            self._height_residual_valid[env_ids] = False
+
+        if self.cfg.adapt_ref_height:
+            if env_ids == slice(None):
+                anchor_xy = self.robot_anchor_pos_w[:, :2]
+            else:
+                anchor_xy = self.robot_anchor_pos_w[env_ids, :2]
+            terrain_heights = self._terrain_heights_at_xy(anchor_xy)
+            if terrain_heights is None:
+                if env_ids == slice(None):
+                    terrain_heights = self._env.scene.env_origins[:, 2].clone()
+                else:
+                    terrain_heights = self._env.scene.env_origins[env_ids, 2].clone()
+            else:
+                misses = torch.isinf(terrain_heights)
+                if misses.any():
+                    if env_ids == slice(None):
+                        fallback = self._env.scene.env_origins[:, 2]
+                    else:
+                        fallback = self._env.scene.env_origins[env_ids, 2]
+                    terrain_heights = terrain_heights.clone()
+                    terrain_heights[misses] = fallback[misses]
+            if env_ids == slice(None):
+                self._terrain_ref_height[:] = terrain_heights
+                self._height_residual_filtered[:] = terrain_heights - self.cfg.capture_point_nominal_terrain_height
+                self._height_residual_valid[:] = True
+            else:
+                self._terrain_ref_height[env_ids] = terrain_heights
+                self._height_residual_filtered[env_ids] = (
+                    terrain_heights - self.cfg.capture_point_nominal_terrain_height
+                )
+                self._height_residual_valid[env_ids] = True
+        else:
+            if env_ids == slice(None):
+                self._terrain_ref_height[:] = self.cfg.capture_point_nominal_terrain_height
+            else:
+                self._terrain_ref_height[env_ids] = self.cfg.capture_point_nominal_terrain_height
         return extras
 
     def _adaptive_sampling(self, env_ids: Sequence[int]):
@@ -385,8 +490,6 @@ class MotionCommand(CommandTerm):
     def _resample_command(self, env_ids: Sequence[int]):
         if len(env_ids) == 0:
             return
-        if self.cfg.adapt_ref_height:
-            self._update_adapt_ref_height(torch.as_tensor(env_ids, device=self.device, dtype=torch.long))
         # 失败自适应采样新的 motion 时间步。
         self._adaptive_sampling(env_ids)
 
@@ -415,14 +518,20 @@ class MotionCommand(CommandTerm):
         # 将 root 平移到当前环境原点，并根据地形高度进行 Z 轴修正。
         xy_shift = self._env.scene.env_origins[env_ids, :2] - self._motion_xy_offset[env_ids]
         root_pos[:, :2] += xy_shift
-        terrain_heights = self._terrain_heights_at_xy(root_pos[:, :2])
-        if terrain_heights is None:
-            terrain_heights = self._env.scene.env_origins[env_ids, 2].clone()
+        if self.cfg.adapt_ref_height:
+            residual = self._height_residual_filtered[env_ids]
+            valid = self._height_residual_valid[env_ids]
+            terrain_heights = torch.zeros_like(residual)
+            terrain_heights[valid] = residual[valid]
         else:
-            misses = torch.isinf(terrain_heights)
-            if misses.any():
-                terrain_heights = terrain_heights.clone()
-                terrain_heights[misses] = self._env.scene.env_origins[env_ids, 2][misses]
+            terrain_heights = self._terrain_heights_at_xy(root_pos[:, :2])
+            if terrain_heights is None:
+                terrain_heights = self._env.scene.env_origins[env_ids, 2].clone()
+            else:
+                misses = torch.isinf(terrain_heights)
+                if misses.any():
+                    terrain_heights = terrain_heights.clone()
+                    terrain_heights[misses] = self._env.scene.env_origins[env_ids, 2][misses]
         root_pos[:, 2] += terrain_heights
 
         self._ground_height_current[env_ids] = terrain_heights
@@ -450,21 +559,31 @@ class MotionCommand(CommandTerm):
         else:
             xy = self.robot_anchor_pos_w[env_ids, :2]
 
-        heights = self._terrain_heights_at_xy(xy)
-        if heights is None:
+        if self.cfg.adapt_ref_height:
             if env_ids is None:
-                heights = self._env.scene.env_origins[:, 2].clone()
+                residual = self._height_residual_filtered
+                valid = self._height_residual_valid
             else:
-                heights = self._env.scene.env_origins[env_ids, 2].clone()
+                residual = self._height_residual_filtered[env_ids]
+                valid = self._height_residual_valid[env_ids]
+            heights = torch.zeros_like(residual)
+            heights[valid] = residual[valid]
         else:
-            misses = torch.isinf(heights)
-            if misses.any():
+            heights = self._terrain_heights_at_xy(xy)
+            if heights is None:
                 if env_ids is None:
-                    fallback = self._env.scene.env_origins[:, 2]
+                    heights = self._env.scene.env_origins[:, 2].clone()
                 else:
-                    fallback = self._env.scene.env_origins[env_ids, 2]
-                heights = heights.clone()
-                heights[misses] = fallback[misses]
+                    heights = self._env.scene.env_origins[env_ids, 2].clone()
+            else:
+                misses = torch.isinf(heights)
+                if misses.any():
+                    if env_ids is None:
+                        fallback = self._env.scene.env_origins[:, 2]
+                    else:
+                        fallback = self._env.scene.env_origins[env_ids, 2]
+                    heights = heights.clone()
+                    heights[misses] = fallback[misses]
 
         if env_ids is None:
             self._ground_height_current[:] = heights
@@ -586,6 +705,8 @@ class MotionCommand(CommandTerm):
 
     def _update_command(self):
         # 每步更新：刷新地面高度 -> 时间步递增 -> 可能重采样 -> 对齐相对位姿。
+        if self.cfg.adapt_ref_height:
+            self._update_adapt_ref_height(self._all_env_ids)
         self._update_ground_heights()
         self.time_steps += 1
         env_ids = torch.where(self.time_steps >= self.motion.time_step_total)[0]
@@ -701,6 +822,9 @@ class MotionCommandCfg(CommandTermCfg):
     capture_point_z_min: float = 0.35
     capture_point_z_max: float = 1.0
     capture_point_nominal_terrain_height: float = 0.0
+    adapt_ref_height_contact_sensor: str = "contact_forces"
+    adapt_ref_height_left_foot_body_name: str = "left_ankle_roll_link"
+    adapt_ref_height_right_foot_body_name: str = "right_ankle_roll_link"
 
     adaptive_kernel_size: int = 1
     adaptive_lambda: float = 0.8
