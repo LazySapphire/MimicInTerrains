@@ -135,11 +135,13 @@ class MotionCommand(CommandTerm):
         self._com_pos_xy = torch.zeros(self.num_envs, 2, device=self.device)
         self._com_vel_xy = torch.zeros(self.num_envs, 2, device=self.device)
         self._capture_point_xy = torch.zeros(self.num_envs, 2, device=self.device)
-        self._capture_point_omega = None
-        if self.cfg.capture_point_height is not None and self.cfg.capture_point_height > 0.0:
-            self._capture_point_omega = math.sqrt(
-                self.cfg.capture_point_gravity / self.cfg.capture_point_height
-            )
+        self._com_pos_z = torch.zeros(self.num_envs, device=self.device)
+        self._capture_point_omega = torch.zeros(self.num_envs, device=self.device)
+        self._terrain_ref_height = torch.full(
+            (self.num_envs,),
+            self.cfg.capture_point_nominal_terrain_height,
+            device=self.device,
+        )
 
     @property
     def command(self) -> torch.Tensor:  # TODO Consider again if this is the best observation
@@ -279,8 +281,6 @@ class MotionCommand(CommandTerm):
         # 在命令重采样时计算 COM 与 Capture Point。
         if not self.cfg.adapt_ref_height:
             return
-        if self._capture_point_omega is None:
-            return
         if env_ids.numel() == 0:
             return
         env_ids = env_ids.to(self.device)
@@ -298,10 +298,17 @@ class MotionCommand(CommandTerm):
 
         com_pos_xy = com_pos[:, :2]
         com_vel_xy = com_vel[:, :2]
+        com_pos_z = com_pos[:, 2]
         self._com_pos_xy[env_ids] = com_pos_xy
         self._com_vel_xy[env_ids] = com_vel_xy
+        self._com_pos_z[env_ids] = com_pos_z
 
-        scale = self.cfg.capture_point_alpha / self._capture_point_omega
+        # 动态计算 z_c 与 omega（基于当前 CoM 高度与参考地形高度）。
+        z_c = com_pos_z - self._terrain_ref_height[env_ids]
+        z_c = torch.clamp(z_c, min=self.cfg.capture_point_z_min, max=self.cfg.capture_point_z_max)
+        omega = torch.sqrt(self.cfg.capture_point_gravity / z_c)
+        self._capture_point_omega[env_ids] = omega
+        scale = (self.cfg.capture_point_alpha / omega).unsqueeze(-1)
         self._capture_point_xy[env_ids] = com_pos_xy + scale * com_vel_xy
 
     def _update_metrics(self):
@@ -691,6 +698,9 @@ class MotionCommandCfg(CommandTermCfg):
     capture_point_alpha: float = 1.0
     capture_point_gravity: float = 9.81
     capture_point_height: float | None = None
+    capture_point_z_min: float = 0.35
+    capture_point_z_max: float = 1.0
+    capture_point_nominal_terrain_height: float = 0.0
 
     adaptive_kernel_size: int = 1
     adaptive_lambda: float = 0.8

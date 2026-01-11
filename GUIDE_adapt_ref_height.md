@@ -12,7 +12,8 @@ This document tracks the step-by-step design for the "adapt reference height" fe
 - Per-body masses are cached per environment and refreshed on resample when needed.
 - CoM XY velocity uses mass-weighted `body_com_vel_w` (instantaneous COM velocity).
 - CP formula: `r_cp_xy = r_com_xy + (alpha / omega) * v_com_xy`.
-- `omega = sqrt(g / z_c)`; `z_c` uses G1 init_state Z.
+- `omega = sqrt(g / z_c)`, where `z_c = clip(z_com - z_terr_ref, z_min, z_max)`.
+- Defaults: `z_min = 0.35`, `z_max = 1.0`, `z_terr_ref` default 0 until updated later.
 
 ## Step 2 (done)
 - Added foot support weight computation based on vertical contact forces.
@@ -33,13 +34,33 @@ This document tracks the step-by-step design for the "adapt reference height" fe
 - Defaults: `d0 = 0.05`, `min_distance_weight (c) = 0.1`.
 - Foot positions come from `asset.data.body_pos_w` and use XY components.
 
+## Step 4 (done)
+- Added fusion weights between support and distance terms.
+- Formula:
+  - `w_R = eta * w_sup_R + (1 - eta) * w_dist_R`
+  - `w_L = 1 - w_R`
+- Default: `eta = 0.7`.
+
+## Step 5 (done)
+- Added local plane fit for foot projection height from terrain height map.
+- Sampling: fixed-radius offsets around the foot projection point.
+- Plane model: `z = A x + B y + C`, solved by least squares with small regularization.
+- Defaults: `radius = 0.05`, `num_samples = 10`, `reg = 1e-6`.
+
+## Step 6 (done)
+- Added weighted reference terrain height and height residual.
+- Formula:
+  - `z_terr_ref = w_R * z_R + w_L * z_L`
+  - `delta_h = z_terr_ref - z_nom`
+- Default: `z_nom = 0`.
+
 ## Full Plan and Status
 - Step 1: compute CP from CoM. (done)
 - Step 2: compute support weights from foot contact forces. (done)
 - Step 3: compute distance weights from foot XY distance to CP. (done)
-- Step 4: fuse weights by a chosen rule. (pending)
-- Step 5: compute per-foot reference terrain height from foot ground-projection. (pending)
-- Step 6: weight heights to get a single reference height residual. (pending)
+- Step 4: fuse weights by a chosen rule. (done)
+- Step 5: compute per-foot reference terrain height from foot ground-projection. (done)
+- Step 6: weight heights to get a single reference height residual. (done)
 - Step 7: apply height residual to reference trajectory. (pending)
 
 ## Code Touchpoints
@@ -51,6 +72,8 @@ This document tracks the step-by-step design for the "adapt reference height" fe
   - `get_foot_contact_forces_z` reads foot Fz from contact sensor.
   - `compute_distance_weights` provides distance-based weights.
   - `get_foot_positions_xy` reads foot XY positions from the robot.
+  - `fit_plane_heights_at_xy` fits local plane heights from the height map.
+  - `compute_reference_height_and_residual` outputs reference height and residual.
 - `source/whole_body_tracking/whole_body_tracking/tasks/tracking/config/g1/terrain_env_cfg.py`
   - Rough: enable CP and set `capture_point_height`.
   - Flat: disable CP.
