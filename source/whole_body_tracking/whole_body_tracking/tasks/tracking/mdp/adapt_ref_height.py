@@ -33,6 +33,9 @@ DEFAULT_HEIGHT_RESIDUAL_GAMMA = 0.5
 # 数值稳定项 epsilon（防止分母为零）。
 DEFAULT_EPSILON = 1.0e-3
 
+LEFT_ANKLE_ROLL_LINK = "left_ankle_roll_link"
+RIGHT_ANKLE_ROLL_LINK = "right_ankle_roll_link"
+
 
 def _resolve_foot_body_ids(
     contact_sensor: ContactSensor, left_foot_body_name: str, right_foot_body_name: str
@@ -105,8 +108,8 @@ def _get_sampling_offsets(
 def get_foot_contact_forces_z(
     env: ManagerBasedRLEnv,
     sensor_cfg: SceneEntityCfg,
-    left_foot_body_name: str = "left_ankle_roll_link",
-    right_foot_body_name: str = "right_ankle_roll_link",
+    left_foot_body_name: str = LEFT_ANKLE_ROLL_LINK,
+    right_foot_body_name: str = RIGHT_ANKLE_ROLL_LINK,
     env_ids: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Return per-env vertical contact forces for left/right foot bodies."""
@@ -121,8 +124,8 @@ def get_foot_contact_forces_z(
 def get_foot_positions_xy(
     env: ManagerBasedRLEnv,
     asset_cfg: SceneEntityCfg,
-    left_foot_body_name: str = "left_ankle_roll_link",
-    right_foot_body_name: str = "right_ankle_roll_link",
+    left_foot_body_name: str = LEFT_ANKLE_ROLL_LINK,
+    right_foot_body_name: str = RIGHT_ANKLE_ROLL_LINK,
     env_ids: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Return per-env foot XY positions in world frame."""
@@ -186,8 +189,8 @@ def compute_foot_plane_heights_from_robot(
     asset_cfg: SceneEntityCfg,
     height_query_fn: Callable[[torch.Tensor], torch.Tensor | None],
     *,
-    left_foot_body_name: str = "left_ankle_roll_link",
-    right_foot_body_name: str = "right_ankle_roll_link",
+    left_foot_body_name: str = LEFT_ANKLE_ROLL_LINK,
+    right_foot_body_name: str = RIGHT_ANKLE_ROLL_LINK,
     radius: float = DEFAULT_PLANE_FIT_RADIUS,
     num_samples: int = DEFAULT_PLANE_FIT_SAMPLES,
     reg: float = DEFAULT_PLANE_FIT_REG,
@@ -255,8 +258,8 @@ def compute_foot_support_weights_from_sensor(
     env: ManagerBasedRLEnv,
     sensor_cfg: SceneEntityCfg,
     *,
-    left_foot_body_name: str = "left_ankle_roll_link",
-    right_foot_body_name: str = "right_ankle_roll_link",
+    left_foot_body_name: str = LEFT_ANKLE_ROLL_LINK,
+    right_foot_body_name: str = RIGHT_ANKLE_ROLL_LINK,
     single_support_min_weight: float = DEFAULT_SINGLE_SUPPORT_MIN_WEIGHT,
     epsilon: float = DEFAULT_EPSILON,
     env_ids: torch.Tensor | None = None,
@@ -279,8 +282,8 @@ def compute_distance_weights_from_robot(
     asset_cfg: SceneEntityCfg,
     cp_xy: torch.Tensor,
     *,
-    left_foot_body_name: str = "left_ankle_roll_link",
-    right_foot_body_name: str = "right_ankle_roll_link",
+    left_foot_body_name: str = LEFT_ANKLE_ROLL_LINK,
+    right_foot_body_name: str = RIGHT_ANKLE_ROLL_LINK,
     min_distance: float = DEFAULT_MIN_DISTANCE,
     min_distance_weight: float = DEFAULT_MIN_DISTANCE_WEIGHT,
     epsilon: float = DEFAULT_EPSILON,

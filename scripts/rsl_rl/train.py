@@ -112,7 +112,21 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         # # 保存为接口格式用于赋值
         # motion_files = {m_file: [0, -1] for m_file in motion_files_path_list}
 
-        motion_file = "/home/hypnos/repository/MimicInTerrains/dataset/ref_motion/walk1_subject1.npz"
+        this_motion_file = "dataset/ref_motion/walk1_subject1.npz"
+
+        CANDIDATE_ROOT_PATH = [
+            "/home/hypnos/repository/MimicInTerrains",  # 本地路径 & 服务器系统盘路径
+            "/root/data_user/MimicInTerrains",         # 服务器用户盘路径
+            "/home/brainco/hypnos/MimicInTerrains",    # 工作站路径
+            None
+        ]
+        for p in CANDIDATE_ROOT_PATH:
+            if not p:
+                raise FileNotFoundError(f"{CANDIDATE_ROOT_PATH} not exists for motion_file path resolution.")
+            elif os.path.exists(p):
+                motion_file = f"{p}/{this_motion_file}"
+                break
+        
 
     else:
         raise NotImplementedError
