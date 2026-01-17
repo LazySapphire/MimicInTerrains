@@ -241,9 +241,24 @@ class ObservationsCfg:
         joint_vel = ObsTerm(func=mdp.joint_vel_rel)
         actions = ObsTerm(func=mdp.last_action)
 
+    @configclass
+    class HeightmapCfg(ObsGroup):
+        """视觉高程图观测（独立组，避免主策略 obs 切片）。"""
+
+        terrain_heightmap = ObsTerm(
+            func=mdp.terrain_heightmap,
+            # 以机器人前向 C 为中心, 构建边长为 L 的方形视觉区域, 分辨率为 N
+            params={"command_name": "motion", "forward_distance": 1.0, "length": 1.5, "resolution": 32},
+        )
+
+        def __post_init__(self):
+            self.enable_corruption = False
+            self.concatenate_terms = True
+
     # observation groups
     policy: PolicyCfg = PolicyCfg()
     critic: PrivilegedCfg = PrivilegedCfg()
+    heightmap: HeightmapCfg = HeightmapCfg()
 
 
 @configclass

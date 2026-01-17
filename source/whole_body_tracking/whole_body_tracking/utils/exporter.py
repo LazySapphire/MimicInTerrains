@@ -3,6 +3,7 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
+import copy
 import os
 import torch
 
@@ -12,6 +13,7 @@ from isaaclab.envs import ManagerBasedRLEnv
 from isaaclab_rl.rsl_rl.exporter import _OnnxPolicyExporter
 
 from whole_body_tracking.tasks.tracking.mdp import MotionCommand
+from whole_body_tracking.utils.heightmap_actor_critic import HeightmapActorCritic, HeightmapEmbedding
 
 
 def export_motion_policy_as_onnx(
@@ -40,6 +42,13 @@ class _OnnxMotionPolicyExporter(_OnnxPolicyExporter):
         self.body_lin_vel_w = cmd.motion.body_lin_vel_w.to("cpu")
         self.body_ang_vel_w = cmd.motion.body_ang_vel_w.to("cpu")
         self.time_step_total = self.joint_pos.shape[0]
+        self._obs_dim = None
+
+        # 若是带视觉编码的策略，则替换为包含编码器的导出 wrapper。
+        if isinstance(actor_critic, HeightmapActorCritic) and actor_critic._heightmap_enabled:  # type: ignore[attr-defined]
+            self.actor = _OnnxHeightmapActorWrapper(env, actor_critic, normalizer)
+            self.normalizer = torch.nn.Identity()
+            self._obs_dim = self.actor.obs_dim
 
     def forward(self, x, time_step):
         time_step_clamped = torch.clamp(time_step.long().squeeze(-1), max=self.time_step_total - 1)
@@ -55,7 +64,11 @@ class _OnnxMotionPolicyExporter(_OnnxPolicyExporter):
 
     def export(self, path, filename):
         self.to("cpu")
-        obs = torch.zeros(1, self.actor[0].in_features)
+        if self._obs_dim is None:
+            obs_dim = self.actor[0].in_features
+        else:
+            obs_dim = self._obs_dim
+        obs = torch.zeros(1, obs_dim)
         time_step = torch.zeros(1, 1)
         torch.onnx.export(
             self,
@@ -76,6 +89,50 @@ class _OnnxMotionPolicyExporter(_OnnxPolicyExporter):
             ],
             dynamic_axes={},
         )
+
+
+class _OnnxHeightmapActorWrapper(torch.nn.Module):
+    """ONNX 导出用的 wrapper：在前向中包含高程图编码器。"""
+
+    def __init__(self, env: ManagerBasedRLEnv, actor_critic: HeightmapActorCritic, normalizer=None):
+        super().__init__()
+        # 复制 Actor 与编码器，避免修改原模型状态。
+        self.actor = copy.deepcopy(actor_critic.actor)
+        self.heightmap_embedding: HeightmapEmbedding = copy.deepcopy(actor_critic.heightmap_embedding)
+        self.obs_groups = actor_critic.obs_groups
+        self.heightmap_group_name = actor_critic.heightmap_group_name
+
+        # 解析 policy 组中每个 group 的维度，用于扁平输入切分。
+        obs = env.get_observations()
+        self._group_dims: dict[str, int] = {}
+        for group in self.obs_groups["policy"]:
+            if group not in obs:
+                raise ValueError(f"Observation group '{group}' not found for ONNX export.")
+            self._group_dims[group] = int(obs[group].shape[-1])
+
+        # 总输入维度（policy 组拼接后的维度）。
+        self.obs_dim = sum(self._group_dims.values())
+
+        # 观测归一化（优先使用传入 normalizer，其次使用 policy 自带的 normalizer）。
+        if normalizer is not None:
+            self.normalizer = copy.deepcopy(normalizer)
+        else:
+            self.normalizer = copy.deepcopy(actor_critic.actor_obs_normalizer)
+
+    def forward(self, obs_flat: torch.Tensor) -> torch.Tensor:
+        # 将扁平输入拆分为各观测组，并对 heightmap 组进行编码。
+        obs_list: list[torch.Tensor] = []
+        cursor = 0
+        for group in self.obs_groups["policy"]:
+            dim = self._group_dims[group]
+            group_obs = obs_flat[:, cursor : cursor + dim]
+            cursor += dim
+            if group == self.heightmap_group_name:
+                group_obs = self.heightmap_embedding(group_obs)
+            obs_list.append(group_obs)
+        actor_obs = torch.cat(obs_list, dim=-1)
+        actor_obs = self.normalizer(actor_obs)
+        return self.actor(actor_obs)
 
 
 def list_to_csv_str(arr, *, decimals: int = 3, delimiter: str = ",") -> str:

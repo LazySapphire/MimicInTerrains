@@ -1,0 +1,87 @@
+# 视觉输入（高程图）说明
+
+本文档汇总高程图观测与其在策略中的卷积处理方式，便于后续调参与维护。
+
+## 索引
+
+- 1. 高程图观测定义：范围、分辨率与查询逻辑
+- 2. 观测项接入：独立观测组与运行时拼接
+- 3. 策略侧卷积编码：CNN 结构与拼接策略
+- 4. 配置入口：环境开关与策略参数
+- 5. 导出与保存：pt/onnx 是否包含视觉编码器
+
+## 1. 高程图观测定义
+
+- **几何范围**：以机器人前向方向上距离 `C`（默认 1.0m）处的点为中心，采样边长 `L`（默认 1.5m）的正方形区域。
+- **方向对齐**：正方形边平行/垂直于机器人前向向量（仅使用 yaw，忽略 roll/pitch）。
+- **分辨率**：默认 `32 x 32`，输出为扁平化的 `1024` 维向量。
+- **高度查询路径**：复用 `MotionCommand._terrain_heights_at_xy()`，优先走 heightfield / 缓存，回退到 raycast。
+- **越界与失败回退**：若查询失败或越界，回退到环境原点高度。
+
+对应实现：
+- `source/whole_body_tracking/whole_body_tracking/tasks/tracking/mdp/observations.py`
+  - `terrain_heightmap()`
+
+## 2. 观测项接入
+
+高程图作为 **独立观测组** 接入（避免在 policy 观测中切片）：
+- `source/whole_body_tracking/whole_body_tracking/tasks/tracking/tracking_env_cfg.py`
+  - `ObservationsCfg.HeightmapCfg.terrain_heightmap`
+  - 默认参数：
+    - `forward_distance = 1.0`
+    - `length = 1.5`
+    - `resolution = 32`
+
+运行时会将该组加入 policy 观测集合：
+- `source/whole_body_tracking/whole_body_tracking/utils/my_on_policy_runner.py`
+  - `_configure_heightmap_policy()` 会把 `heightmap` 组追加到 `obs_groups["policy"]`
+
+> 说明：policy 的输入拼接顺序由 `obs_groups["policy"]` 决定，
+> 因此无需手动维护高程图在扁平 obs 中的切片位置。
+
+## 3. 策略侧卷积编码
+
+为高程图增加卷积编码器并输出 32 维向量，作为 policy 输入的一部分：
+- `source/whole_body_tracking/whole_body_tracking/utils/heightmap_actor_critic.py`
+  - `HeightmapActorCritic`：自定义策略网络
+  - `HeightmapEncoder`：卷积编码器
+  - 默认结构：
+    - `channels = [16, 16]`
+    - `kernel_sizes = [3, 3]`
+    - `strides = [1, 1]`
+    - `output_size = 32`
+
+**拼接策略**：
+- 高程图组先经 `HeightmapEncoder` 输出 32 维向量。
+- 再与其它 policy 观测组拼接，输入 Actor MLP。
+
+**模式控制**：
+- 当 `visual_heightmap_mode="zero"` 时，policy 端启用 `heightmap_force_zero_embedding`：
+  - 编码器仍参与前向与导出，但输出向量被置零，梯度为 0，参数不更新。
+
+## 4. 配置入口
+
+默认使用带高程图编码器的策略配置：
+- `source/whole_body_tracking/whole_body_tracking/tasks/tracking/config/g1/agents/rsl_rl_ppo_cfg.py`
+  - `HeightmapActorCriticCfg`
+  - 可调参数：
+    - `heightmap_size`
+    - `heightmap_output_size`
+    - `heightmap_channels`
+    - `heightmap_kernel_sizes`
+    - `heightmap_strides`
+    - `heightmap_force_zero_embedding`
+
+视觉高程图模式在环境配置中控制：
+- `source/whole_body_tracking/whole_body_tracking/tasks/tracking/config/g1/terrain_env_cfg.py`
+  - `visual_heightmap_mode = "off" | "zero" | "on"`
+  - 含义：
+    - `off`: 直接移除高程图观测组（policy 不接收该视觉输入）。
+    - `zero`: 高程图观测项用全零占位（`mdp.zero_observation`），policy 端输出全零 embedding，编码器梯度为 0、参数不更新。
+    - `on`: 正常计算高程图并编码参与训练。
+
+## 5. 导出与保存
+
+- **训练保存的 `model_*.pt`**：包含完整策略网络参数，视觉启用时会包含编码器（`off` 模式不包含）。
+- **`play.py` 导出的 ONNX**：通过自定义导出器将视觉编码器与 Actor 一并导出（`off` 模式不包含；`zero` 模式仍包含编码器）。
+  - `source/whole_body_tracking/whole_body_tracking/utils/exporter.py`

@@ -45,7 +45,7 @@ import torch
 import json
 import numpy as np 
 
-from rsl_rl.runners import OnPolicyRunner
+from whole_body_tracking.utils.my_on_policy_runner import MotionOnPolicyRunner as OnPolicyRunner
 
 from isaaclab.envs import (
     DirectMARLEnv,

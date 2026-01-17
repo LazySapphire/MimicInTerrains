@@ -3,13 +3,28 @@ from isaaclab_rl.rsl_rl import RslRlOnPolicyRunnerCfg, RslRlPpoActorCriticCfg, R
 
 
 @configclass
+class HeightmapActorCriticCfg(RslRlPpoActorCriticCfg):
+    class_name: str = "HeightmapActorCritic"
+    # 高程图长度（扁平化长度），默认 32x32。
+    heightmap_size: int = 32 * 32
+    # CNN 输出的嵌入向量长度，最终进入 policy MLP。
+    heightmap_output_size: int = 32
+    # 卷积通道/核/步长配置。
+    heightmap_channels: list[int] = [16, 16]
+    heightmap_kernel_sizes: list[int] = [3, 3]
+    heightmap_strides: list[int] = [1, 1]
+    # 强制输出全零视觉 embedding（保留编码器结构但梯度为 0）。
+    heightmap_force_zero_embedding: bool = False
+
+
+@configclass
 class G1RoughPPORunnerCfg(RslRlOnPolicyRunnerCfg):
     num_steps_per_env = 24
     max_iterations = 50000
     save_interval = 5000
     experiment_name = "g1_rough"
     empirical_normalization = True
-    policy = RslRlPpoActorCriticCfg(
+    policy = HeightmapActorCriticCfg(
         init_noise_std=1.0,
         actor_hidden_dims=[512, 256, 128],
         critic_hidden_dims=[512, 256, 128],

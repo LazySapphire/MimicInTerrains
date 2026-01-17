@@ -1,12 +1,72 @@
+import copy
 import os
 
 from rsl_rl.env import VecEnv
+from rsl_rl.runners import on_policy_runner as rsl_on_policy_runner
 from rsl_rl.runners.on_policy_runner import OnPolicyRunner
 
 from isaaclab_rl.rsl_rl import export_policy_as_onnx
 
 import wandb
 from whole_body_tracking.utils.exporter import attach_onnx_metadata, export_motion_policy_as_onnx
+from whole_body_tracking.utils.heightmap_actor_critic import HeightmapActorCritic
+
+# 将自定义策略类注册到 rsl_rl 的 runner 命名空间，确保 class_name 可被 eval 找到。
+rsl_on_policy_runner.HeightmapActorCritic = HeightmapActorCritic
+
+
+def _resolve_visual_heightmap_mode(env) -> str:
+    """从 env.cfg 读取视觉高程图模式，默认返回 'on'。"""
+    cfg = getattr(env.unwrapped, "cfg", None)
+    if cfg is None:
+        return "on"
+    return getattr(cfg, "visual_heightmap_mode", "on")
+
+
+def _configure_heightmap_policy(env, train_cfg: dict) -> dict:
+    """根据视觉模式配置 obs_groups 与 heightmap 参数。"""
+    cfg = copy.deepcopy(train_cfg)
+    policy_cfg = cfg.get("policy", {})
+    if policy_cfg.get("class_name") != "HeightmapActorCritic":
+        return cfg
+
+    mode = _resolve_visual_heightmap_mode(env)
+    if mode == "zero":
+        # zero 模式下输出全零 embedding：编码器仍参与前向/导出，但梯度为 0。
+        policy_cfg["heightmap_force_zero_embedding"] = True
+    else:
+        policy_cfg["heightmap_force_zero_embedding"] = False
+
+    if mode == "off":
+        # 关闭模式：禁用视觉输入，防止错误切片。
+        policy_cfg["heightmap_size"] = 0
+        # 同时移除 policy 中的 heightmap group。
+        obs_groups_cfg = cfg.get("obs_groups", {})
+        if "policy" in obs_groups_cfg:
+            obs_groups_cfg["policy"] = [g for g in obs_groups_cfg["policy"] if g != "heightmap"]
+        cfg["obs_groups"] = obs_groups_cfg
+        return cfg
+    if mode not in ("on", "zero"):
+        raise ValueError(f"Invalid visual_heightmap_mode: {mode}. Use 'off', 'zero', or 'on'.")
+
+    # 开启或置零模式下，确保 heightmap group 进入 policy obs_groups。
+    # obs_groups 决定 policy 输入拼接顺序。
+    obs_groups_cfg = cfg.get("obs_groups", {})
+    policy_groups = obs_groups_cfg.get("policy", ["policy"])
+    if "heightmap" not in policy_groups:
+        policy_groups = list(policy_groups) + ["heightmap"]  # 显式追加可避免手动切片维护
+    obs_groups_cfg["policy"] = policy_groups
+    cfg["obs_groups"] = obs_groups_cfg
+
+    # 从环境观测中读取 heightmap 维度，写回配置以避免不一致。
+    obs = env.get_observations()
+    if "heightmap" not in obs:
+        raise ValueError("heightmap group not found in observations.")
+    heightmap_size = int(obs["heightmap"].shape[-1])
+    if "heightmap_size" in policy_cfg and policy_cfg["heightmap_size"] not in (0, heightmap_size):
+        raise ValueError("heightmap_size does not match heightmap observation dimension.")
+    policy_cfg["heightmap_size"] = heightmap_size
+    return cfg
 
 
 class MyOnPolicyRunner(OnPolicyRunner):
@@ -25,6 +85,8 @@ class MotionOnPolicyRunner(OnPolicyRunner):
     def __init__(
         self, env: VecEnv, train_cfg: dict, log_dir: str | None = None, device="cpu", registry_name: str = None
     ):
+        # 在构建 ActorCritic 之前，先同步视觉模式与 policy 配置/obs_groups。
+        train_cfg = _configure_heightmap_policy(env, train_cfg)
         super().__init__(env, train_cfg, log_dir, device)
         self.registry_name = registry_name
 
