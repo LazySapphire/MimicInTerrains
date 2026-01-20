@@ -9,7 +9,8 @@
 # --num_envs 4096 \
 # --headless 
 
-# # # * Rough 复杂地形 直接训练
+
+# # * Rough 复杂地形 直接训练
 # python scripts/rsl_rl/train.py \
 # --task=Tracking-Rough-G1-Wo-State-Estimation-v0 \
 # --logger tensorboard \
@@ -19,7 +20,7 @@
 # --headless 
 
 
-# # * Rough 复杂地形 基于平地模型 继续训练
+# * Rough 复杂地形 基于平地模型 继续训练
 python scripts/rsl_rl/train.py \
 --task=Tracking-Rough-G1-Wo-State-Estimation-v0 \
 --logger tensorboard \

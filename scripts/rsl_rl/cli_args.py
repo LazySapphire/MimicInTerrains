@@ -24,7 +24,7 @@ def add_rsl_rl_args(parser: argparse.ArgumentParser):
         "--log_path",
         type=str,
         default=None,
-        help="Override base log directory. If relative, resolves under logs/rsl_rl/.",
+        help="Override base log directory for resume/load. If relative, resolves under logs/rsl_rl/.",
     )
     # -- load arguments
     arg_group.add_argument("--resume", type=bool, default=None, help="Whether to resume from a checkpoint.")
