@@ -248,7 +248,16 @@ class ObservationsCfg:
         terrain_heightmap = ObsTerm(
             func=mdp.terrain_heightmap,
             # 以机器人前向 C 为中心, 构建边长为 L 的方形视觉区域, 分辨率为 N
-            params={"command_name": "motion", "forward_distance": 1.0, "length": 1.5, "resolution": 32},
+            params={
+                "command_name": "motion",
+                "forward_distance": 1.0,
+                "length": 1.5,
+                "resolution": 32,
+                # Debug 可视化：在 GUI 模式下对 env0 的采样点画红色小球。
+                "debug_vis": True,
+                "debug_env_id": 0,
+                "debug_radius": 0.01,
+            },
         )
 
         def __post_init__(self):

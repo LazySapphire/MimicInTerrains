@@ -8,7 +8,7 @@ from rsl_rl.runners.on_policy_runner import OnPolicyRunner
 from isaaclab_rl.rsl_rl import export_policy_as_onnx
 
 import wandb
-from whole_body_tracking.utils.exporter import attach_onnx_metadata, export_motion_policy_as_onnx
+from whole_body_tracking.utils.exporter import attach_onnx_metadata, export_motion_policy_as_onnx, get_env_observations
 from whole_body_tracking.utils.heightmap_actor_critic import HeightmapActorCritic
 
 # 将自定义策略类注册到 rsl_rl 的 runner 命名空间，确保 class_name 可被 eval 找到。
@@ -59,7 +59,7 @@ def _configure_heightmap_policy(env, train_cfg: dict) -> dict:
     cfg["obs_groups"] = obs_groups_cfg
 
     # 从环境观测中读取 heightmap 维度，写回配置以避免不一致。
-    obs = env.get_observations()
+    obs = get_env_observations(env)
     if "heightmap" not in obs:
         raise ValueError("heightmap group not found in observations.")
     heightmap_size = int(obs["heightmap"].shape[-1])

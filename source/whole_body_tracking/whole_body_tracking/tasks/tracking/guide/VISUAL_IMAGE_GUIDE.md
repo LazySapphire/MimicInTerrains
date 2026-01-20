@@ -9,6 +9,7 @@
 - 3. 策略侧卷积编码：CNN 结构与拼接策略
 - 4. 配置入口：环境开关与策略参数
 - 5. 导出与保存：pt/onnx 是否包含视觉编码器
+- 6. Debug 可视化：环境 0 的红色点云
 
 ## 1. 高程图观测定义
 
@@ -85,3 +86,19 @@
 - **训练保存的 `model_*.pt`**：包含完整策略网络参数，视觉启用时会包含编码器（`off` 模式不包含）。
 - **`play.py` 导出的 ONNX**：通过自定义导出器将视觉编码器与 Actor 一并导出（`off` 模式不包含；`zero` 模式仍包含编码器）。
   - `source/whole_body_tracking/whole_body_tracking/utils/exporter.py`
+
+## 6. Debug 可视化
+
+在启用 IsaacLab 窗口（GUI）时，可视化 env0 的高程图采样点：
+- **表现形式**：每个采样点用红色小球显示，形成与高程图一致的点云。
+- **触发条件**：仅在 `env.sim.has_gui()` 为 True 时更新（Headless 模式不会绘制）。
+- **注意事项**：`visual_heightmap_mode` 为 `off/zero` 时不会执行高程图采样，因此无可视化输出。
+- **实现位置**：
+  - `source/whole_body_tracking/whole_body_tracking/tasks/tracking/mdp/observations.py`
+    - `_debug_visualize_heightmap()` / `_get_heightmap_debug_visualizer()`
+  - `source/whole_body_tracking/whole_body_tracking/tasks/tracking/tracking_env_cfg.py`
+    - `ObservationsCfg.HeightmapCfg.terrain_heightmap.params`
+- **可调参数**：
+  - `debug_vis`：是否启用绘制
+  - `debug_env_id`：渲染的环境编号（默认 0）
+  - `debug_radius`：小球半径（默认 0.02）

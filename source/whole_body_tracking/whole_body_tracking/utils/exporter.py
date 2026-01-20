@@ -16,6 +16,17 @@ from whole_body_tracking.tasks.tracking.mdp import MotionCommand
 from whole_body_tracking.utils.heightmap_actor_critic import HeightmapActorCritic, HeightmapEmbedding
 
 
+def get_env_observations(env: ManagerBasedRLEnv):
+    if hasattr(env, "get_observations"):
+        return env.get_observations()
+    unwrapped = getattr(env, "unwrapped", env)
+    if hasattr(unwrapped, "observation_manager"):
+        return unwrapped.observation_manager.compute()
+    if hasattr(unwrapped, "_get_observations"):
+        return unwrapped._get_observations()
+    raise AttributeError("Environment does not expose an observation getter.")
+
+
 def export_motion_policy_as_onnx(
     env: ManagerBasedRLEnv,
     actor_critic: object,
@@ -103,7 +114,7 @@ class _OnnxHeightmapActorWrapper(torch.nn.Module):
         self.heightmap_group_name = actor_critic.heightmap_group_name
 
         # 解析 policy 组中每个 group 的维度，用于扁平输入切分。
-        obs = env.get_observations()
+        obs = get_env_observations(env)
         self._group_dims: dict[str, int] = {}
         for group in self.obs_groups["policy"]:
             if group not in obs:
