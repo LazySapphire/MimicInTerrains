@@ -20,7 +20,7 @@ class HeightmapActorCriticCfg(RslRlPpoActorCriticCfg):
 @configclass
 class G1RoughPPORunnerCfg(RslRlOnPolicyRunnerCfg):
     num_steps_per_env = 24
-    max_iterations = 30000
+    max_iterations = 30000 + 50
     save_interval = 2500
     experiment_name = "g1_rough"
     empirical_normalization = True

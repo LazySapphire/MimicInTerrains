@@ -250,8 +250,8 @@ class ObservationsCfg:
             # 以机器人前向 C 为中心, 构建边长为 L 的方形视觉区域, 分辨率为 N
             params={
                 "command_name": "motion",
-                "forward_distance": 1.0,
-                "length": 1.5,
+                "forward_distance": 0.0,  # 1.0,
+                "length": 1.0,
                 "resolution": 32,
                 # Debug 可视化：在 GUI 模式下对 env0 的采样点画红色小球。
                 "debug_vis": True,
@@ -433,6 +433,10 @@ class CurriculumCfg:
 class TrackingEnvCfg(ManagerBasedRLEnvCfg):
     """Configuration for the locomotion velocity-tracking environment."""
 
+    # 视觉开关优先级：
+    # - True: 由任务的 visual_heightmap_mode 决定视觉启用/置零（默认）。
+    # - False: 由策略配置决定（如 heightmap_size / heightmap_force_zero_embedding）。
+    visual_heightmap_use_task_mode: bool = True
     # Scene settings
     scene: MySceneCfg = MySceneCfg(num_envs=4096, env_spacing=2.5)
     # Basic settings

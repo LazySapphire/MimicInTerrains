@@ -36,6 +36,7 @@
 运行时会将该组加入 policy 观测集合：
 - `source/whole_body_tracking/whole_body_tracking/utils/my_on_policy_runner.py`
   - `_configure_heightmap_policy()` 会把 `heightmap` 组追加到 `obs_groups["policy"]`
+  - 若 `visual_heightmap_use_task_mode=False`，则按策略配置决定是否追加，并做一致性校验
 
 > 说明：policy 的输入拼接顺序由 `obs_groups["policy"]` 决定，
 > 因此无需手动维护高程图在扁平 obs 中的切片位置。
@@ -80,6 +81,18 @@
     - `off`: 直接移除高程图观测组（policy 不接收该视觉输入）。
     - `zero`: 高程图观测项用全零占位（`mdp.zero_observation`），policy 端输出全零 embedding，编码器梯度为 0、参数不更新。
     - `on`: 正常计算高程图并编码参与训练。
+
+视觉模式由任务还是策略配置决定：
+- `source/whole_body_tracking/whole_body_tracking/tasks/tracking/tracking_env_cfg.py`
+  - `visual_heightmap_use_task_mode = True | False`（默认 True）
+  - 含义：
+    - `True`: 由任务的 `visual_heightmap_mode` 驱动策略侧开关（追加/移除组、置零 embedding、同步维度）。
+    - `False`: 由策略配置（policy config）决定是否启用视觉；仅做一致性校验，不覆盖策略参数。
+  - 典型用法：
+    - 平地预训练：`visual_heightmap_use_task_mode=True` 且 `visual_heightmap_mode="zero"`。
+    - 粗糙地形继续训练：保持默认 `True`，切换任务到 rough 即自动启用视觉。
+    - 想让策略自己决定是否置零：设置 `visual_heightmap_use_task_mode=False`，并在策略配置中手动设置
+      `heightmap_force_zero_embedding=True/False`。
 
 ## 5. 导出与保存
 

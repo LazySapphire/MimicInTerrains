@@ -23,12 +23,61 @@ def _resolve_visual_heightmap_mode(env) -> str:
     return getattr(cfg, "visual_heightmap_mode", "on")
 
 
+def _use_task_visual_heightmap_mode(env) -> bool:
+    """决定是否用任务配置驱动视觉策略开关，默认 True。"""
+    cfg = getattr(env.unwrapped, "cfg", None)
+    if cfg is None:
+        return True
+    # True: 由任务 visual_heightmap_mode 决定是否启用视觉/置零。
+    # False: 由策略配置决定（例如 heightmap_force_zero_embedding）。
+    return getattr(cfg, "visual_heightmap_use_task_mode", True)
+
+
+def _configure_heightmap_policy_from_policy_cfg(env, cfg: dict) -> dict:
+    """保持策略配置不变，只做必要的 obs_groups 对齐与一致性检查。"""
+    policy_cfg = cfg.get("policy", {})
+    heightmap_size = int(policy_cfg.get("heightmap_size", 0) or 0)
+
+    obs_groups_cfg = cfg.get("obs_groups", {})
+    policy_groups = obs_groups_cfg.get("policy", ["policy"])
+
+    # 仅根据策略配置决定是否接入 heightmap 组：
+    # - heightmap_size > 0: 使用视觉（是否置零由 heightmap_force_zero_embedding 决定）
+    # - heightmap_size == 0: 不使用视觉
+    if heightmap_size > 0:
+        if "heightmap" not in policy_groups:
+            policy_groups = list(policy_groups) + ["heightmap"]
+        obs_groups_cfg["policy"] = policy_groups
+        cfg["obs_groups"] = obs_groups_cfg
+
+        obs = get_env_observations(env)
+        if "heightmap" not in obs:
+            raise ValueError(
+                "heightmap_size > 0 but env has no 'heightmap' observation. "
+                "Enable it in the task or set visual_heightmap_use_task_mode=True."
+            )
+        obs_size = int(obs["heightmap"].shape[-1])
+        if heightmap_size not in (0, obs_size):
+            raise ValueError("heightmap_size does not match heightmap observation dimension.")
+    else:
+        # 不使用视觉时移除 policy 组的 heightmap 项，避免维度不一致。
+        if "policy" in obs_groups_cfg:
+            obs_groups_cfg["policy"] = [g for g in obs_groups_cfg["policy"] if g != "heightmap"]
+        cfg["obs_groups"] = obs_groups_cfg
+
+    return cfg
+
+
 def _configure_heightmap_policy(env, train_cfg: dict) -> dict:
     """根据视觉模式配置 obs_groups 与 heightmap 参数。"""
     cfg = copy.deepcopy(train_cfg)
     policy_cfg = cfg.get("policy", {})
     if policy_cfg.get("class_name") != "HeightmapActorCritic":
         return cfg
+
+    if not _use_task_visual_heightmap_mode(env):
+        # 策略配置优先：不覆盖 heightmap_force_zero_embedding 等参数。
+        return _configure_heightmap_policy_from_policy_cfg(env, cfg)
 
     mode = _resolve_visual_heightmap_mode(env)
     if mode == "zero":
