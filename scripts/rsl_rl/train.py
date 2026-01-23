@@ -25,6 +25,7 @@ parser.add_argument("--task", type=str, default=None, help="Name of the task.")
 parser.add_argument("--seed", type=int, default=None, help="Seed used for the environment")
 parser.add_argument("--max_iterations", type=int, default=None, help="RL Policy training iterations.")
 parser.add_argument("--registry_name", type=str, default=None, help="The name of the wand registry.")
+parser.add_argument("--motion_type", type=str, default="walk" )
 
 # append RSL-RL cli arguments
 cli_args.add_rsl_rl_args(parser)
@@ -111,11 +112,12 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         # ]
         # # 保存为接口格式用于赋值
         # motion_files = {m_file: [0, -1] for m_file in motion_files_path_list}
-
-        this_motion_file = "dataset/ref_motion/walk1_subject1.npz"
+        motion_name = "dance1_subject2" if args_cli.motion_type == "dance" else "walk1_subject1"
+        this_motion_file = f"dataset/ref_motion/{motion_name}.npz"
 
         CANDIDATE_ROOT_PATH = [
-            "/home/hypnos/repository/MimicInTerrains",  # 本地路径 & 服务器系统盘路径
+            "/home/hypnos/repository/MimicInTerrains",  # 本地路径
+            "/home/MimicInTerrains",                    # 服务器系统盘路径
             "/root/data_user/MimicInTerrains",         # 服务器用户盘路径
             "/home/brainco/hypnos/MimicInTerrains",    # 工作站路径
             None

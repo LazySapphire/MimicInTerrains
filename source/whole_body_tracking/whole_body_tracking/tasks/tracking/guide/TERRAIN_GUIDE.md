@@ -8,6 +8,7 @@
 - `../tracking_env_cfg.py`
   - 通过 `TerrainImporterCfg` 构建地形（`terrain_type="generator"`）。
   - 通过 `ROUGH_TERRAINS_CFG` 组合多个子地形（mesh/hf 混合）。
+  - 通过 `PLAY_TERRAINS_CFG` 定义精简测试地形（用于 play 定向测试）。
   - 通过 `TERRAIN_HEIGHT_CACHE_RESOLUTION` 控制高度缓存精度（单位：米，默认 `0.05`）。
 
 **主要运行逻辑**
@@ -15,9 +16,25 @@
   - `_update_command()` → `_update_ground_heights()` → `_terrain_heights_at_xy()`
   - 重采样时 `_resample_command()` 会根据地形高度修正根节点 Z 轴位置。
 
-## 2. 子地形类型（mesh vs heightfield）
+## 2. 训练地形与 Play 地形
 
-在 `../tracking_env_cfg.py` 的 `sub_terrains` 中：
+**训练地形（`ROUGH_TERRAINS_CFG`）**
+- 面向训练的完整地形集合，包含 mesh 与 heightfield 混合子地形。
+- 默认用于 `Tracking-Rough-*-v0` 相关任务。
+
+**Play 地形（`PLAY_TERRAINS_CFG`）**
+- 面向 play 期间的定向测试，仅保留少量子地形。
+- 当前包含：
+  - `pyramid_stairs`（凸台楼梯）
+  - `boxes`（凹凸不平的像素地面）
+
+**使用方式**
+- 直接使用注册任务：`Tracking-Play-G1-Wo-State-Estimation-v0`。
+- 如果需要在自定义配置中启用：将 `env_cfg.scene.terrain.terrain_generator` 指向 `PLAY_TERRAINS_CFG`，并同步更新 `max_init_terrain_level`。
+
+## 3. 子地形类型（mesh vs heightfield）
+
+在 `../tracking_env_cfg.py` 的 `sub_terrains` 中（以 `ROUGH_TERRAINS_CFG` 为主）：
 
 **Mesh 类型**
 - `MeshPlaneTerrainCfg`（flat）
@@ -32,7 +49,7 @@
 
 注意：当前地形是混合类型，因此“纯 heightfield 查询”未必覆盖所有子地形。
 
-## 3. 地面高度获取模式
+## 4. 地面高度获取模式
 
 `commands.py` 的 `MotionCommandCfg` 中包含：
 
@@ -59,7 +76,7 @@ terrain_height_cache_resolution: float | None = 0.05
 4. **none**  
    - 直接返回 None（不做高度修正）。
 
-## 4. 高度缓存（HeightCache）
+## 5. 高度缓存（HeightCache）
 
 封装于 `terrain_utils.py`：
 
@@ -79,7 +96,7 @@ class HeightCache:
 - 分辨率越小精度越高，但内存与构建耗时越大。
 - 若坐标超出缓存覆盖范围，返回 `inf`，上层会用 env 原点高度兜底。
 
-## 5. 关键函数与接口位置
+## 6. 关键函数与接口位置
 
 **地形高度查询主流程**
 - `commands.py`:
@@ -98,7 +115,7 @@ class HeightCache:
   - `get_flat_terrain_columns()`
   - `get_flat_env_mask()`
 
-## 6. 性能建议
+## 7. 性能建议
 
 1. 只要地形静态、无悬空结构，**优先使用缓存**，速度显著快于逐步 raycast。
 2. `terrain_height_cache_resolution` 常用取值：
@@ -107,7 +124,7 @@ class HeightCache:
    - `0.02`：精度高、内存消耗大
 3. 如果地形能提供 heightfield API，**heightfield 仍是最快路径**。
 
-## 7. 常见问题（FAQ）
+## 8. 常见问题（FAQ）
 
 **Q: 缓存什么时候不可用？**  
 - 分辨率为 `None` 或 `<=0`  

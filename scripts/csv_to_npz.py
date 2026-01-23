@@ -191,12 +191,14 @@ class MotionLoader:
     def get_next_state(
         self,
     ) -> tuple[
-        torch.Tensor,
-        torch.Tensor,
-        torch.Tensor,
-        torch.Tensor,
-        torch.Tensor,
-        torch.Tensor,
+        tuple[
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,], 
+        bool
     ]:
         """Gets the next state of the motion."""
         state = (
@@ -229,6 +231,10 @@ def run_simulator(sim: sim_utils.SimulationContext, scene: InteractiveScene, joi
     # Extract scene entities
     robot = scene["robot"]
     robot_joint_indexes = robot.find_joints(joint_names, preserve_order=True)[0]
+
+    print("joint_names", joint_names)
+    print("robot_joint_indexes", robot_joint_indexes)
+    # raise
 
     # ------- data logger -------------------------------------------------------
     log = {
@@ -298,17 +304,19 @@ def run_simulator(sim: sim_utils.SimulationContext, scene: InteractiveScene, joi
             ):
                 log[k] = np.stack(log[k], axis=0)
 
-            np.savez("/tmp/motion.npz", **log)
+            # np.savez("/tmp/motion.npz", **log)
+            save_file = f"dataset/ref_motion/{args_cli.output_name}.npz"
+            np.savez(save_file, **log)  # save one latest on local
+            print(f"save_file: {save_file}")
 
-            import wandb
-
-            COLLECTION = args_cli.output_name
-            run = wandb.init(project="csv_to_npz", name=COLLECTION)
-            print(f"[INFO]: Logging motion to wandb: {COLLECTION}")
-            REGISTRY = "motions"
-            logged_artifact = run.log_artifact(artifact_or_path="/tmp/motion.npz", name=COLLECTION, type=REGISTRY)
-            run.link_artifact(artifact=logged_artifact, target_path=f"wandb-registry-{REGISTRY}/{COLLECTION}")
-            print(f"[INFO]: Motion saved to wandb registry: {REGISTRY}/{COLLECTION}")
+            # import wandb
+            # COLLECTION = args_cli.output_name
+            # run = wandb.init(project="csv_to_npz", name=COLLECTION)
+            # print(f"[INFO]: Logging motion to wandb: {COLLECTION}")
+            # REGISTRY = "motions"
+            # logged_artifact = run.log_artifact(artifact_or_path="/tmp/motion.npz", name=COLLECTION, type=REGISTRY)
+            # run.link_artifact(artifact=logged_artifact, target_path=f"wandb-registry-{REGISTRY}/{COLLECTION}")
+            # print(f"[INFO]: Motion saved to wandb registry: {REGISTRY}/{COLLECTION}")
 
 
 def main():

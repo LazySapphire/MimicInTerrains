@@ -119,6 +119,51 @@ ROUGH_TERRAINS_CFG = terrain_gen.TerrainGeneratorCfg(
     },
 )
 
+
+
+PLAY_TERRAINS_CFG = terrain_gen.TerrainGeneratorCfg(
+    size=(10.0, 10.0),
+    border_width=5.0,
+    num_rows=2,
+    num_cols=2,
+    horizontal_scale=0.1,
+    vertical_scale=0.005,
+    slope_threshold=0.75,
+    difficulty_range=(0.0, 1.0),
+    use_cache=False,
+    curriculum=True,
+    sub_terrains={
+        # 下凹楼梯
+        "pyramid_stairs_inv": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(
+            proportion=PROPOTION_TERRAIN_STAIR_INV,
+            step_height_range=(0.05, 0.1),
+            step_width=0.5,
+            platform_width=1.5,
+            border_width=1.0,
+            holes=False,
+        ),
+
+        # 凸台楼梯
+        "pyramid_stairs": terrain_gen.MeshPyramidStairsTerrainCfg(
+            proportion=PROPOTION_TERRAIN_STAIR,
+            step_height_range=(0.05, 0.15),
+            step_width=0.5,
+            platform_width=1.5,
+            border_width=1.0,
+            holes=False,
+        ),
+
+        # # 凹凸不平的像素地面
+        # "boxes": terrain_gen.MeshRandomGridTerrainCfg(
+        #     proportion=PROPOTION_TERRAIN_BOXES, 
+        #     grid_width=0.45, 
+        #     grid_height_range=(0.05, 0.1), 
+        #     platform_width=1.5,
+        # ),
+    },
+)
+
+
 @configclass
 class MySceneCfg(InteractiveSceneCfg):
     """Configuration for the terrain scene with a legged robot."""

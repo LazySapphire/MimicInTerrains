@@ -20,6 +20,7 @@ parser.add_argument(
 parser.add_argument("--num_envs", type=int, default=4, help="Number of environments to simulate.")
 parser.add_argument("--task", type=str, default=None, help="Name of the task.")
 parser.add_argument("--motion_file", type=str, default=None, help="Path to the motion file.")
+parser.add_argument("--motion_type", type=str, default="walk" )
 # append RSL-RL cli arguments
 cli_args.add_rsl_rl_args(parser)
 # append AppLauncher cli args
@@ -123,7 +124,8 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         resume_path = get_checkpoint_path(log_root_path, agent_cfg.load_run, agent_cfg.load_checkpoint)
         print(f"[INFO]: Loading model checkpoint from: {resume_path}")
 
-        motion_file = "/home/hypnos/repository/MimicInTerrains/dataset/ref_motion/walk1_subject1.npz"
+        motion_name = "dance1_subject2" if args_cli.motion_type == "dance" else "walk1_subject1"
+        motion_file = f"/home/hypnos/repository/MimicInTerrains/dataset/ref_motion/{motion_name}.npz"
         env_cfg.commands.motion.motion_file = motion_file
 
     # create isaac environment

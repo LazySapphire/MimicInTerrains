@@ -1,9 +1,9 @@
 
 
 python scripts/csv_to_npz.py \
---input_file /home/hypnos/dataset/LAFAN1-G1/csv/walk1_subject1.csv \
+--input_file /home/hypnos/dataset/LAFAN1-G1/csv/unitree_g1_dance1_subject2.csv \
 --input_fps 30 \
---output_name walk1_subject1 \
+--output_name dance1_subject2 \
 --headless
 
 # python scripts/csv_to_npz.py \

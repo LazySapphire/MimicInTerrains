@@ -4,19 +4,20 @@
 # python scripts/rsl_rl/train.py \
 # --task=Tracking-Flat-G1-Wo-State-Estimation-v0 \
 # --logger tensorboard \
-# --log_project_name proj_test_g1 \
 # --run_name Flat \
 # --num_envs 4096 \
-# --headless 
+# --motion_type dance \
+# --headless \
+# # --device cpu
 
 
 # # * Rough 复杂地形 直接训练
 # python scripts/rsl_rl/train.py \
 # --task=Tracking-Rough-G1-Wo-State-Estimation-v0 \
 # --logger tensorboard \
-# --log_project_name proj_test_g1 \
 # --run_name Rough \
 # --num_envs 4096 \
+# --motion_type walk \
 # --headless 
 
 
@@ -24,7 +25,6 @@
 python scripts/rsl_rl/train.py \
 --task=Tracking-Rough-G1-Wo-State-Estimation-v0 \
 --logger tensorboard \
---log_project_name proj_test_g1 \
 --run_name Rough \
 --resume True \
 --log_path g1_flat \
