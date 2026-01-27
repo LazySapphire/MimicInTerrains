@@ -5,6 +5,7 @@ from typing import Any, Sequence
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from tensordict import TensorDict
 from torch.distributions import Normal
 
@@ -121,6 +122,10 @@ class HeightmapActorCritic(nn.Module):
         init_noise_std: float = 1.0,
         noise_std_type: str = "scalar",
         state_dependent_std: bool = False,
+        min_std: float = 0.018,
+        max_std: float = 2.72,
+        log_std_min: float = -4.0,
+        log_std_max: float = 1.0,
         heightmap_size: int = 0,
         heightmap_output_size: int = 32,
         heightmap_channels: Sequence[int] = (16, 16),
@@ -141,6 +146,16 @@ class HeightmapActorCritic(nn.Module):
         self.obs_groups = obs_groups
         self.state_dependent_std = state_dependent_std
         self.noise_std_type = noise_std_type
+        self.min_std = float(min_std)
+        self.max_std = float(max_std)
+        self.log_std_min = float(log_std_min)
+        self.log_std_max = float(log_std_max)
+        if self.min_std <= 0.0:
+            raise ValueError("min_std must be positive.")
+        if self.max_std <= self.min_std:
+            raise ValueError("max_std must be greater than min_std.")
+        if self.log_std_max <= self.log_std_min:
+            raise ValueError("log_std_max must be greater than log_std_min.")
 
         # 计算 actor/critic 的原始观测维度（基于 obs_groups 拼接结果）。
         raw_actor_dims: dict[str, int] = {}
@@ -258,17 +273,22 @@ class HeightmapActorCritic(nn.Module):
             mean_and_std = self.actor(obs)
             if self.noise_std_type == "scalar":
                 mean, std = torch.unbind(mean_and_std, dim=-2)
+                std = F.softplus(std)
+                std = std.clamp(min=self.min_std, max=self.max_std)
             elif self.noise_std_type == "log":
                 mean, log_std = torch.unbind(mean_and_std, dim=-2)
+                log_std = log_std.clamp(min=self.log_std_min, max=self.log_std_max)
                 std = torch.exp(log_std)
             else:
                 raise ValueError(f"Unknown standard deviation type: {self.noise_std_type}. Should be 'scalar' or 'log'")
         else:
             mean = self.actor(obs)
             if self.noise_std_type == "scalar":
-                std = self.std.expand_as(mean)
+                base_std = F.softplus(self.std).clamp(min=self.min_std, max=self.max_std)
+                std = base_std.expand_as(mean)
             elif self.noise_std_type == "log":
-                std = torch.exp(self.log_std).expand_as(mean)
+                log_std = self.log_std.clamp(min=self.log_std_min, max=self.log_std_max)
+                std = torch.exp(log_std).expand_as(mean)
             else:
                 raise ValueError(f"Unknown standard deviation type: {self.noise_std_type}. Should be 'scalar' or 'log'")
         self.distribution = Normal(mean, std)

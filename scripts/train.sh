@@ -28,7 +28,8 @@ python scripts/rsl_rl/train.py \
 --run_name Rough \
 --resume True \
 --log_path g1_flat \
---load_run 2026-01-19_18-17-44_zero_pre \
+--load_run 2026-01-22_22-40-44_dance_pre \
+--motion_type dance \
 --checkpoint model_30000.pt \
 --num_envs 4096 \
 --headless 
