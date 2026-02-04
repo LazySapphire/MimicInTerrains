@@ -46,11 +46,15 @@ simulation_app = app_launcher.app
 
 """Rest everything follows."""
 
+import atexit
+from datetime import datetime
+import faulthandler
 import gymnasium as gym
 import os
-import torch
-from datetime import datetime
 import pickle
+import signal
+import torch
+import traceback
 
 from isaaclab.envs import (
     DirectMARLEnv,
@@ -149,7 +153,6 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
 
     # specify directory for logging experiments (always from config)
     save_root_path = os.path.abspath(os.path.join("logs", "rsl_rl", agent_cfg.experiment_name))
-    print(f"[INFO] Logging experiment in directory: {save_root_path}")
     # optionally override resume base directory
     resume_root_path = save_root_path
     if args_cli.log_path is not None:
@@ -159,12 +162,16 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
             else os.path.join("logs", "rsl_rl", args_cli.log_path)
         )
         resume_root_path = os.path.abspath(resume_root_path)
-        print(f"[INFO] Using resume base directory: {resume_root_path}")
     # specify directory for logging runs: {time-stamp}_{run_name}
     log_dir = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     if agent_cfg.run_name:
         log_dir += f"_{agent_cfg.run_name}"
     log_dir = os.path.join(save_root_path, log_dir)
+    log_path = setup_run_logging(log_dir)
+    print(f"[INFO] Logging experiment in directory: {save_root_path}")
+    if resume_root_path != save_root_path:
+        print(f"[INFO] Using resume base directory: {resume_root_path}")
+    print(f"[INFO] Writing training log to: {log_path}")
 
     # create isaac environment
     env = gym.make(args_cli.task, cfg=env_cfg, render_mode="rgb_array" if args_cli.video else None)
@@ -220,6 +227,67 @@ def dump_pickle(path, obj):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as f:
         pickle.dump(obj, f)
+
+
+def setup_run_logging(log_dir: str) -> str:
+    os.makedirs(log_dir, exist_ok=True)
+    log_path = os.path.join(log_dir, "train.log")
+    log_file = open(log_path, "a", buffering=1)
+    stdout = sys.stdout
+    stderr = sys.stderr
+
+    class TeeIO:
+        def __init__(self, *streams):
+            self._streams = streams
+
+        def write(self, data):
+            for stream in self._streams:
+                try:
+                    stream.write(data)
+                except Exception:
+                    pass
+            self.flush()
+            return len(data)
+
+        def flush(self):
+            for stream in self._streams:
+                try:
+                    stream.flush()
+                except Exception:
+                    pass
+
+        def isatty(self):
+            return any(getattr(stream, "isatty", lambda: False)() for stream in self._streams)
+
+    sys.stdout = TeeIO(stdout, log_file)
+    sys.stderr = TeeIO(stderr, log_file)
+
+    def _excepthook(exc_type, exc, tb):
+        print("[ERROR] Uncaught exception:", file=sys.stderr)
+        traceback.print_exception(exc_type, exc, tb)
+
+    def _handle_signal(signum, _frame):
+        print(f"[WARN] Received signal {signum}, shutting down.", file=sys.stderr)
+        raise SystemExit(128 + signum)
+
+    sys.excepthook = _excepthook
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGQUIT):
+        signal.signal(sig, _handle_signal)
+
+    faulthandler.enable(file=log_file, all_threads=True)
+
+    def _close():
+        try:
+            log_file.flush()
+        except Exception:
+            pass
+        try:
+            log_file.close()
+        except Exception:
+            pass
+
+    atexit.register(_close)
+    return log_path
 
 if __name__ == "__main__":
     # run the main function

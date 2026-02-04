@@ -1,5 +1,7 @@
 
 
+export PYTHONUNBUFFERED=1
+
 # # * Flat 平面地形 预训练
 # python scripts/rsl_rl/train.py \
 # --task=Tracking-Flat-G1-Wo-State-Estimation-v0 \
@@ -11,26 +13,25 @@
 # # --device cpu
 
 
-# # * Rough 复杂地形 直接训练
-# python scripts/rsl_rl/train.py \
-# --task=Tracking-Rough-G1-Wo-State-Estimation-v0 \
-# --logger tensorboard \
-# --run_name Rough \
-# --num_envs 4096 \
-# --motion_type walk \
-# --headless 
-
-
-# * Rough 复杂地形 基于平地模型 继续训练
+# * Rough 复杂地形 直接训练
 python scripts/rsl_rl/train.py \
 --task=Tracking-Rough-G1-Wo-State-Estimation-v0 \
 --logger tensorboard \
 --run_name Rough \
---resume True \
---log_path g1_flat \
---load_run 2026-01-22_22-40-44_dance_pre \
---motion_type dance \
---checkpoint model_30000.pt \
 --num_envs 4096 \
+--motion_type walk \
 --headless 
 
+
+# # * Rough 复杂地形 基于平地模型 继续训练
+# python scripts/rsl_rl/train.py \
+# --task=Tracking-Rough-G1-Wo-State-Estimation-v0 \
+# --logger tensorboard \
+# --run_name Rough \
+# --resume True \
+# --log_path g1_flat \
+# --load_run 2026-01-22_22-40-44_dance_pre \
+# --motion_type dance \
+# --checkpoint model_30000.pt \
+# --num_envs 4096 \
+# --headless 

@@ -2,12 +2,12 @@ variable HYDRA_FULL_ERROR=1
 
 # # * play Flat
 
-python scripts/rsl_rl/play.py \
---task=Tracking-Flat-G1-Wo-State-Estimation-v0 \
---num_envs=2 \
---load_run 2026-01-22_22-40-44_dance_pre \
---motion_type dance \
-# --checkpoint model_5000.pt
+# python scripts/rsl_rl/play.py \
+# --task=Tracking-Flat-G1-Wo-State-Estimation-v0 \
+# --num_envs=2 \
+# --load_run 2026-01-22_22-40-44_dance_pre \
+# --motion_type dance \
+# # --checkpoint model_5000.pt
 
 
 # * play Flat in Rough
@@ -22,9 +22,10 @@ python scripts/rsl_rl/play.py \
 
 # # * play Rough
 
-# python scripts/rsl_rl/play.py \
-# --task=Tracking-Play-G1-Wo-State-Estimation-v0 \
-# --num_envs=2 \
-# --load_run 2026-01-23_14-31-21_Rough \
-# # --checkpoint model_30000.pt
+python scripts/rsl_rl/play.py \
+--task=Tracking-Play-G1-Wo-State-Estimation-v0 \
+--num_envs=2 \
+--load_run 2026-01-28_13-31-24_walk_dir \
+--motion_type walk \
+--checkpoint model_30000.pt
 
