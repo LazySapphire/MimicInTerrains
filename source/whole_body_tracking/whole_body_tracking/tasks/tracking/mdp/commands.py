@@ -98,13 +98,21 @@ class MotionCommand(CommandTerm):
 
         # 加载动作数据，并初始化当前时间步和缓存的相对位姿。
         self.motion = MotionLoader(self.cfg.motion_file, self.body_indexes, device=self.device)
-        self.time_steps = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
+        self._motion_start_index, self._motion_end_index = self._resolve_motion_window()
+        self._motion_window_length = max(self._motion_end_index - self._motion_start_index, 1)
+        if not self.cfg.motion_random_start:
+            self.time_steps = torch.full(
+                (self.num_envs,), self._motion_start_index, dtype=torch.long, device=self.device
+            )
+        else:
+            self.time_steps = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
         self.body_pos_relative_w = torch.zeros(self.num_envs, len(cfg.body_names), 3, device=self.device)
         self.body_quat_relative_w = torch.zeros(self.num_envs, len(cfg.body_names), 4, device=self.device)
         self.body_quat_relative_w[:, :, 0] = 1.0
 
         # 自适应采样的时间分箱与核平滑配置，用于偏向失败区间采样。
-        self.bin_count = int(self.motion.time_step_total // (1 / (env.cfg.decimation * env.cfg.sim.dt))) + 1
+        control_hz = 1 / (env.cfg.decimation * env.cfg.sim.dt)
+        self.bin_count = int(self._motion_window_length // control_hz) + 1
         self.bin_failed_count = torch.zeros(self.bin_count, dtype=torch.float, device=self.device)
         self._current_bin_failed = torch.zeros(self.bin_count, dtype=torch.float, device=self.device)
         self.kernel = torch.tensor(
@@ -157,6 +165,35 @@ class MotionCommand(CommandTerm):
         self._height_residual_valid = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self._adapt_ref_height_sensor_cfg = SceneEntityCfg(self.cfg.adapt_ref_height_contact_sensor)
         self._adapt_ref_height_asset_cfg = SceneEntityCfg(self.cfg.asset_name)
+
+    def _resolve_motion_window(self) -> tuple[int, int]:
+        # 将 motion 起始帧与片段长度约束到合法窗口 [start, end)。
+        total = int(self.motion.time_step_total)
+        if total <= 0:
+            raise ValueError("Motion file has no frames.")
+
+        start = int(self.cfg.motion_index_bias)
+        if start < 0:
+            print(f"[WARN] motion_index_bias={start} is invalid. Clamped to 0.")
+            start = 0
+        if start >= total:
+            clamped = total - 1
+            print(f"[WARN] motion_index_bias={start} exceeds frame count ({total}). Clamped to {clamped}.")
+            start = clamped
+
+        if self.cfg.motion_length is None:
+            end = total
+        else:
+            length = int(self.cfg.motion_length)
+            if length <= 0:
+                raise ValueError(f"motion_length must be > 0, got {length}.")
+            end = min(start + length, total)
+            if start + length > total:
+                print(
+                    f"[WARN] motion_length={length} from start={start} exceeds frame count ({total}). "
+                    f"Clamped to {end - start}."
+                )
+        return start, end
 
     @property
     def command(self) -> torch.Tensor:  # TODO Consider again if this is the best observation
@@ -453,8 +490,9 @@ class MotionCommand(CommandTerm):
         episode_failed = self._env.termination_manager.terminated[env_ids]  # pyright: ignore[reportAttributeAccessIssue]
         if torch.any(episode_failed):
             # 将终止发生的时间步映射到 bin，累计失败频次。
+            relative_steps = torch.clamp(self.time_steps - self._motion_start_index, 0, self._motion_window_length - 1)
             current_bin_index = torch.clamp(
-                (self.time_steps * self.bin_count) // max(self.motion.time_step_total, 1), 0, self.bin_count - 1
+                (relative_steps * self.bin_count) // max(self._motion_window_length, 1), 0, self.bin_count - 1
             )
             fail_bins = current_bin_index[env_ids][episode_failed]
             self._current_bin_failed[:] = torch.bincount(fail_bins, minlength=self.bin_count)
@@ -476,12 +514,13 @@ class MotionCommand(CommandTerm):
         self.time_steps[env_ids] = (
             (sampled_bins + sample_uniform(0.0, 1.0, (len(env_ids),), device=self.device))
             / self.bin_count
-            * (self.motion.time_step_total - 1)
+            * (self._motion_window_length - 1)
         ).long()
+        self.time_steps[env_ids] += self._motion_start_index
 
         # 记录采样分布的熵与 Top-1 信息，用于监控自适应采样效果。
         H = -(sampling_probabilities * (sampling_probabilities + 1e-12).log()).sum()
-        H_norm = H / math.log(self.bin_count)
+        H_norm = H / math.log(self.bin_count) if self.bin_count > 1 else torch.zeros((), device=self.device)
         pmax, imax = sampling_probabilities.max(dim=0)
         self.metrics["sampling_entropy"][:] = H_norm
         self.metrics["sampling_top1_prob"][:] = pmax
@@ -490,63 +529,73 @@ class MotionCommand(CommandTerm):
     def _resample_command(self, env_ids: Sequence[int]):
         if len(env_ids) == 0:
             return
+        env_ids_tensor = torch.as_tensor(env_ids, dtype=torch.long, device=self.device)
+        if not self.cfg.motion_random_start:
+            self.time_steps[env_ids_tensor] = self._motion_start_index
         # 失败自适应采样新的 motion 时间步。
-        self._adaptive_sampling(env_ids)
+        else:
+            self._adaptive_sampling(env_ids)
 
         # 更新 motion 的 XY 偏移，使新的片段对齐当前 env 原点。
         motion_anchor_pos = self.motion.body_pos_w[self.time_steps, self.motion_anchor_body_index]
-        self._motion_xy_offset[env_ids] = motion_anchor_pos[env_ids, :2]
+        self._motion_xy_offset[env_ids_tensor] = motion_anchor_pos[env_ids_tensor, :2]
 
         # 读取根节点状态并添加随机扰动（位姿、速度）以增强鲁棒性。
-        root_pos = self.motion.body_pos_w[self.time_steps, 0][env_ids].clone()
-        root_ori = self.motion.body_quat_w[self.time_steps, 0][env_ids].clone()
-        root_lin_vel = self.motion.body_lin_vel_w[self.time_steps, 0][env_ids].clone()
-        root_ang_vel = self.motion.body_ang_vel_w[self.time_steps, 0][env_ids].clone()
+        root_pos = self.motion.body_pos_w[self.time_steps, 0][env_ids_tensor].clone()
+        root_ori = self.motion.body_quat_w[self.time_steps, 0][env_ids_tensor].clone()
+        root_lin_vel = self.motion.body_lin_vel_w[self.time_steps, 0][env_ids_tensor].clone()
+        root_ang_vel = self.motion.body_ang_vel_w[self.time_steps, 0][env_ids_tensor].clone()
 
-        range_list = [self.cfg.pose_range.get(key, (0.0, 0.0)) for key in ["x", "y", "z", "roll", "pitch", "yaw"]]
-        ranges = torch.tensor(range_list, device=self.device)
-        rand_samples = sample_uniform(ranges[:, 0], ranges[:, 1], (len(env_ids), 6), device=self.device)
-        root_pos += rand_samples[:, 0:3]
-        orientations_delta = quat_from_euler_xyz(rand_samples[:, 3], rand_samples[:, 4], rand_samples[:, 5])
-        root_ori = quat_mul(orientations_delta, root_ori)
-        range_list = [self.cfg.velocity_range.get(key, (0.0, 0.0)) for key in ["x", "y", "z", "roll", "pitch", "yaw"]]
-        ranges = torch.tensor(range_list, device=self.device)
-        rand_samples = sample_uniform(ranges[:, 0], ranges[:, 1], (len(env_ids), 6), device=self.device)
-        root_lin_vel += rand_samples[:, :3]
-        root_ang_vel += rand_samples[:, 3:]
+        if self.cfg.motion_random_start:
+            range_list = [self.cfg.pose_range.get(key, (0.0, 0.0)) for key in ["x", "y", "z", "roll", "pitch", "yaw"]]
+            ranges = torch.tensor(range_list, device=self.device)
+            rand_samples = sample_uniform(ranges[:, 0], ranges[:, 1], (len(env_ids), 6), device=self.device)
+            root_pos += rand_samples[:, 0:3]
+            orientations_delta = quat_from_euler_xyz(rand_samples[:, 3], rand_samples[:, 4], rand_samples[:, 5])
+            root_ori = quat_mul(orientations_delta, root_ori)
+            range_list = [
+                self.cfg.velocity_range.get(key, (0.0, 0.0)) for key in ["x", "y", "z", "roll", "pitch", "yaw"]
+            ]
+            ranges = torch.tensor(range_list, device=self.device)
+            rand_samples = sample_uniform(ranges[:, 0], ranges[:, 1], (len(env_ids), 6), device=self.device)
+            root_lin_vel += rand_samples[:, :3]
+            root_ang_vel += rand_samples[:, 3:]
 
         # 将 root 平移到当前环境原点，并根据地形高度进行 Z 轴修正。
-        xy_shift = self._env.scene.env_origins[env_ids, :2] - self._motion_xy_offset[env_ids]
+        xy_shift = self._env.scene.env_origins[env_ids_tensor, :2] - self._motion_xy_offset[env_ids_tensor]
         root_pos[:, :2] += xy_shift
         if self.cfg.adapt_ref_height:
-            residual = self._height_residual_filtered[env_ids]
-            valid = self._height_residual_valid[env_ids]
+            residual = self._height_residual_filtered[env_ids_tensor]
+            valid = self._height_residual_valid[env_ids_tensor]
             terrain_heights = torch.zeros_like(residual)
             terrain_heights[valid] = residual[valid]
         else:
             terrain_heights = self._terrain_heights_at_xy(root_pos[:, :2])
             if terrain_heights is None:
-                terrain_heights = self._env.scene.env_origins[env_ids, 2].clone()
+                terrain_heights = self._env.scene.env_origins[env_ids_tensor, 2].clone()
             else:
                 misses = torch.isinf(terrain_heights)
                 if misses.any():
                     terrain_heights = terrain_heights.clone()
-                    terrain_heights[misses] = self._env.scene.env_origins[env_ids, 2][misses]
+                    terrain_heights[misses] = self._env.scene.env_origins[env_ids_tensor, 2][misses]
         root_pos[:, 2] += terrain_heights
 
-        self._ground_height_current[env_ids] = terrain_heights
-        self._ground_height_base[env_ids] = terrain_heights
+        self._ground_height_current[env_ids_tensor] = terrain_heights
+        self._ground_height_base[env_ids_tensor] = terrain_heights
 
         # 对关节目标做小幅扰动，并在软限制范围内裁剪后写入仿真。
         joint_pos = self.joint_pos.clone()
         joint_vel = self.joint_vel.clone()
 
-        joint_pos += sample_uniform(*self.cfg.joint_position_range, joint_pos.shape, joint_pos.device)  # pyright: ignore[reportArgumentType]
-        soft_joint_pos_limits = self.robot.data.soft_joint_pos_limits[env_ids]
-        joint_pos[env_ids] = torch.clip(
-            joint_pos[env_ids], soft_joint_pos_limits[:, :, 0], soft_joint_pos_limits[:, :, 1]
-        )
-        self.robot.write_joint_state_to_sim(joint_pos[env_ids], joint_vel[env_ids], env_ids=env_ids)
+        if self.cfg.motion_random_start:
+            joint_pos += sample_uniform(
+                *self.cfg.joint_position_range, joint_pos.shape, joint_pos.device
+            )  # pyright: ignore[reportArgumentType]
+            soft_joint_pos_limits = self.robot.data.soft_joint_pos_limits[env_ids_tensor]
+            joint_pos[env_ids_tensor] = torch.clip(
+                joint_pos[env_ids_tensor], soft_joint_pos_limits[:, :, 0], soft_joint_pos_limits[:, :, 1]
+            )
+        self.robot.write_joint_state_to_sim(joint_pos[env_ids_tensor], joint_vel[env_ids_tensor], env_ids=env_ids)
         self.robot.write_root_state_to_sim(
             torch.cat([root_pos, root_ori, root_lin_vel, root_ang_vel], dim=-1),
             env_ids=env_ids,
@@ -709,8 +758,14 @@ class MotionCommand(CommandTerm):
             self._update_adapt_ref_height(self._all_env_ids)
         self._update_ground_heights()
         self.time_steps += 1
-        env_ids = torch.where(self.time_steps >= self.motion.time_step_total)[0]
-        self._resample_command(env_ids)  # type: ignore 
+        env_ids = torch.where(self.time_steps >= self._motion_end_index)[0]
+        if len(env_ids) > 0:
+            if self.cfg.motion_random_start:
+                self._resample_command(env_ids)  # type: ignore 
+            elif self.cfg.motion_loop:
+                self.time_steps[env_ids] = self._motion_start_index
+            else:
+                self.time_steps[env_ids] = self._motion_end_index - 1
 
         # 将目标 motion 通过锚点对齐到当前机器人锚点的朝向与位置。
         anchor_pos_w_repeat = self.anchor_pos_w[:, None, :].repeat(1, len(self.cfg.body_names), 1)
@@ -802,6 +857,10 @@ class MotionCommandCfg(CommandTermCfg):
     motion_file: str = MISSING  # type: ignore 
     anchor_body_name: str = MISSING  # type: ignore 
     body_names: list[str] = MISSING  # type: ignore 
+    motion_index_bias: int = 0
+    motion_length: int | None = None
+    motion_random_start: bool = True
+    motion_loop: bool = True
 
     show_robot_debug_vis: bool = True
 

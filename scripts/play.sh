@@ -25,7 +25,9 @@ variable HYDRA_FULL_ERROR=1
 python scripts/rsl_rl/play.py \
 --task=Tracking-Play-G1-Wo-State-Estimation-v0 \
 --num_envs=2 \
---load_run 2026-01-28_13-31-24_walk_dir \
---motion_type walk \
+--load_run 2026-01-27_22-03-43_dance_rsm \
+--motion_type dance \
+--motion_start 0 \
+--motion_length 10000 \
 --checkpoint model_30000.pt
 

@@ -21,6 +21,18 @@ parser.add_argument("--num_envs", type=int, default=4, help="Number of environme
 parser.add_argument("--task", type=str, default=None, help="Name of the task.")
 parser.add_argument("--motion_file", type=str, default=None, help="Path to the motion file.")
 parser.add_argument("--motion_type", type=str, default="walk" )
+parser.add_argument(
+    "--motion_start",
+    type=int,
+    default=None,
+    help="Start frame index for fixed motion playback (0-based).",
+)
+parser.add_argument(
+    "--motion_length",
+    type=int,
+    default=None,
+    help="Number of frames to play before looping (<= motion length).",
+)
 # append RSL-RL cli arguments
 cli_args.add_rsl_rl_args(parser)
 # append AppLauncher cli args
@@ -127,6 +139,16 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         motion_name = "dance1_subject2" if args_cli.motion_type == "dance" else "walk1_subject1"
         motion_file = f"/home/hypnos/repository/MimicInTerrains/dataset/ref_motion/{motion_name}.npz"
         env_cfg.commands.motion.motion_file = motion_file
+        if args_cli.motion_start is not None or args_cli.motion_length is not None:
+            if args_cli.motion_start is not None and args_cli.motion_start < 0:
+                raise ValueError("--motion_start must be >= 0.")
+            if args_cli.motion_length is not None and args_cli.motion_length <= 0:
+                raise ValueError("--motion_length must be > 0.")
+            env_cfg.commands.motion.motion_index_bias = args_cli.motion_start or 0
+            if args_cli.motion_length is not None:
+                env_cfg.commands.motion.motion_length = args_cli.motion_length
+            env_cfg.commands.motion.motion_random_start = False
+            env_cfg.episode_length_s = 1.0e9
 
     # create isaac environment
     env = gym.make(args_cli.task, cfg=env_cfg, render_mode="rgb_array" if args_cli.video else None)
