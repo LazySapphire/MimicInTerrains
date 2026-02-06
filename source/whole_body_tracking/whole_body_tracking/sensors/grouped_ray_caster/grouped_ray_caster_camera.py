@@ -229,18 +229,24 @@ class GroupedRayCasterCamera(GroupedRayCaster):
         # create buffer to store ray hits
         self.ray_hits_w = torch.zeros(self._view.count, self.num_rays, 3, device=self._device)
         # set offsets
-        quat_w = math_utils.convert_camera_frame_orientation_convention(
-            torch.tensor([self.cfg.offset.rot], device=self._device), origin=self.cfg.offset.convention, target="world"
-        )
-        self._offset_quat = quat_w.repeat(self._view.count, 1)
-        self._offset_pos = torch.tensor(list(self.cfg.offset.pos), device=self._device).repeat(self._view.count, 1)
+        self._refresh_offset_cache()
         self._create_ray_collision_groups()
         # drift buffers used by RayCaster.reset()
         self.drift = torch.zeros(self._view.count, 3, device=self._device)
         self.ray_cast_drift = torch.zeros(self._view.count, 3, device=self._device)
 
+    def _refresh_offset_cache(self):
+        """Refresh cached offset tensors from config (pos/rot)."""
+        quat_w = math_utils.convert_camera_frame_orientation_convention(
+            torch.tensor([self.cfg.offset.rot], device=self._device), origin=self.cfg.offset.convention, target="world"
+        )
+        self._offset_quat = quat_w.repeat(self._view.count, 1)
+        self._offset_pos = torch.tensor(list(self.cfg.offset.pos), device=self._device).repeat(self._view.count, 1)
+
     def _update_buffers_impl(self, env_ids: Sequence[int]):
         """Fills the buffers of the sensor data."""
+        # ensure offset changes are applied (useful for debugging or runtime updates)
+        self._refresh_offset_cache()
         self._update_mesh_transforms(env_ids)
 
         # increment frame count

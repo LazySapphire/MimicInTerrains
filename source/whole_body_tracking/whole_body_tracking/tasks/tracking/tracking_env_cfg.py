@@ -55,6 +55,52 @@ PROPOTION_TERRAIN_SLOPE_INV = 0.125
 PROPOTION_TERRAIN_STAIR     = 0.125
 PROPOTION_TERRAIN_STAIR_INV = 0.125
 
+# 深度相机参数（原始分辨率 + 裁剪 ROI 但不增 ray 数）
+DEPTH_IMAGE_WIDTH = 64
+DEPTH_IMAGE_HEIGHT = 36
+DEPTH_FOVX_DEG = 89.51
+DEPTH_FOVY_DEG = 58.29
+# ROI：原始图像中间下部 1/4（裁掉 top=1/2, left/right=1/4）
+DEPTH_CROP_REGION = (DEPTH_IMAGE_HEIGHT // 2, 0, DEPTH_IMAGE_WIDTH // 4, DEPTH_IMAGE_WIDTH // 4)
+
+
+def _build_cropped_pinhole_pattern(
+    *,
+    fovx_deg: float,
+    fovy_deg: float,
+    width: int,
+    height: int,
+    crop_region: tuple[int, int, int, int],
+) -> patterns.PinholeCameraPatternCfg:
+    """用裁剪 ROI 的等效内参替代后处理裁剪，避免额外 raycast 开销。
+
+    crop_region: (top, bottom, left, right) in pixels, defined on the original image.
+    """
+    top, bottom, left, right = (int(v) for v in crop_region)
+    crop_w = int(width) - left - right
+    crop_h = int(height) - top - bottom
+    if crop_w <= 0 or crop_h <= 0:
+        raise ValueError("Invalid crop_region: resulting width/height must be positive.")
+    # 原始内参（默认 principal point 在中心）
+    fx = (width / 2.0) / math.tan(math.radians(fovx_deg) / 2.0)
+    fy = (height / 2.0) / math.tan(math.radians(fovy_deg) / 2.0)
+    cx = width / 2.0
+    cy = height / 2.0
+    # 裁剪后再 resize 回原分辨率的等效内参
+    sx = width / float(crop_w)
+    sy = height / float(crop_h)
+    fx2 = fx * sx
+    fy2 = fy * sy
+    cx2 = (cx - left) * sx
+    cy2 = (cy - top) * sy
+    intrinsic = [fx2, 0.0, cx2, 0.0, fy2, cy2, 0.0, 0.0, 1.0]
+    return patterns.PinholeCameraPatternCfg.from_intrinsic_matrix(
+        intrinsic_matrix=intrinsic,
+        width=width,
+        height=height,
+        focal_length=1.0,
+    )
+
 # G1 网格名称与 link 名不一致时的辅助映射（用于 grouped ray caster 合并 mesh）。
 G1_AUX_MESH_AND_LINK_NAMES = {
     "torso_link_rev_1_0": None,
@@ -230,17 +276,17 @@ class MySceneCfg(InteractiveSceneCfg):
             "/World/envs/env_.*/Robot/(?!.*torso_link).*",
         ],
         offset=GroupedRayCasterCameraCfg.OffsetCfg(
-            pos=(0.0487988662332928, 0.01, 0.4378029937970051),
+            pos=(0.0488, 0.01, 0.4378),
             rot=(0.9135367613482678, 0.004363309284746571, 0.4067366430758002, 0.0),
             convention="world",
         ),
         attach_yaw_only=False,
-        pattern_cfg=patterns.PinholeCameraPatternCfg(
-            focal_length=1.0,
-            horizontal_aperture=2 * math.tan(math.radians(89.51) / 2),  # fovx
-            vertical_aperture=2 * math.tan(math.radians(58.29) / 2),  # fovy
-            width=64,
-            height=36,
+        pattern_cfg=_build_cropped_pinhole_pattern(
+            fovx_deg=DEPTH_FOVX_DEG,
+            fovy_deg=DEPTH_FOVY_DEG,
+            width=DEPTH_IMAGE_WIDTH,
+            height=DEPTH_IMAGE_HEIGHT,
+            crop_region=DEPTH_CROP_REGION,
         ),
         data_types=["distance_to_image_plane"],
         # update_period 会在 TrackingEnvCfg.__post_init__ 中对齐到 sim.dt
@@ -259,17 +305,17 @@ class MySceneCfg(InteractiveSceneCfg):
             "/World/envs/env_.*/Robot/(?!.*torso_link).*",
         ],
         offset=GroupedRayCasterCameraCfg.OffsetCfg(
-            pos=(-0.09, -0.01, 0.0235),
-            rot=(-0.924, 0.0, 0.383, 0.0),
+            pos=(-0.0375, -0.01, 0.0235),
+            rot=(0.0, -0.383, 0.0, 0.924),
             convention="world",
         ),
         attach_yaw_only=False,
-        pattern_cfg=patterns.PinholeCameraPatternCfg(
-            focal_length=1.0,
-            horizontal_aperture=2 * math.tan(math.radians(89.51) / 2),  # fovx
-            vertical_aperture=2 * math.tan(math.radians(58.29) / 2),  # fovy
-            width=64,
-            height=36,
+        pattern_cfg=_build_cropped_pinhole_pattern(
+            fovx_deg=DEPTH_FOVX_DEG,
+            fovy_deg=DEPTH_FOVY_DEG,
+            width=DEPTH_IMAGE_WIDTH,
+            height=DEPTH_IMAGE_HEIGHT,
+            crop_region=DEPTH_CROP_REGION,
         ),
         data_types=["distance_to_image_plane"],
         # update_period 会在 TrackingEnvCfg.__post_init__ 中对齐到 sim.dt
@@ -396,6 +442,12 @@ class ObservationsCfg:
                 "depth_range": (0.3, 2.5),
                 "normalize": True,
                 "flatten_output": True,
+                "debug_vis": True,
+                "debug_env_id": 0,
+                "debug_stride": 2,
+                "debug_radius": 0.01,
+                "debug_frame_vis": True,
+                "debug_frame_scale": 0.2,
             },
         )
 
@@ -415,6 +467,12 @@ class ObservationsCfg:
                 "depth_range": (0.3, 2.5),
                 "normalize": True,
                 "flatten_output": True,
+                "debug_vis": True,
+                "debug_env_id": 0,
+                "debug_stride": 2,
+                "debug_radius": 0.01,
+                "debug_frame_vis": True,
+                "debug_frame_scale": 0.2,
             },
         )
 

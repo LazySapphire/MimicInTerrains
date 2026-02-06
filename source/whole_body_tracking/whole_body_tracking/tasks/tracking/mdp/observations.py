@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import isaaclab.sim as sim_utils
 from isaaclab.managers import SceneEntityCfg
 from isaaclab.markers import VisualizationMarkers
-from isaaclab.markers.config import SPHERE_MARKER_CFG
+from isaaclab.markers.config import FRAME_MARKER_CFG, SPHERE_MARKER_CFG
 from isaaclab.utils.math import matrix_from_quat, quat_apply, subtract_frame_transforms, yaw_quat
 
 from whole_body_tracking.tasks.tracking.mdp.commands import MotionCommand
@@ -146,6 +146,12 @@ def depth_image(
     depth_range: tuple[float, float] = (0.3, 2.5),
     normalize: bool = True,
     flatten_output: bool = True,
+    debug_vis: bool = False,
+    debug_env_id: int = 0,
+    debug_stride: int = 2,
+    debug_radius: float = 0.01,
+    debug_frame_vis: bool = False,
+    debug_frame_scale: float = 0.2,
 ) -> torch.Tensor:
     """读取并处理单帧深度图，默认输出扁平向量供策略编码器使用。"""
     sensor = env.scene.sensors[sensor_cfg.name]
@@ -187,10 +193,26 @@ def depth_image(
         padding = gaussian_blur_kernel_size // 2
         depth = F.conv2d(depth.unsqueeze(1), kernel, padding=padding).squeeze(1)
 
+    depth_for_vis = depth
+
     # 3) depth_normalization
     if normalize:
         depth = (depth - depth_min) / (depth_max - depth_min + 1.0e-6)
         depth = torch.clamp(depth, 0.0, 1.0)
+
+    if debug_vis and env.sim.has_gui():
+        if crop_region == (0, 0, 0, 0) and resize_shape is None:
+            _debug_visualize_depth_points(
+                env,
+                sensor_cfg.name,
+                depth_for_vis,
+                depth_max,
+                debug_env_id,
+                debug_stride,
+                debug_radius,
+                debug_frame_vis,
+                debug_frame_scale,
+            )
 
     if flatten_output:
         return depth.reshape(depth.shape[0], -1)
@@ -228,6 +250,98 @@ def _debug_visualize_heightmap(
     heights = heights_per_env[debug_env_id]
     translations = torch.stack([points_xy[:, 0], points_xy[:, 1], heights], dim=1)
     visualizer.visualize(translations=translations)
+
+
+def _get_depth_debug_visualizer(
+    env: ManagerBasedEnv, name: str, radius: float, color: tuple[float, float, float]
+) -> VisualizationMarkers:
+    """创建或复用深度图可视化器（按名称区分颜色）。"""
+    attr_name = f"_depth_debug_visualizer_{name}"
+    visualizer = getattr(env, attr_name, None)
+    if visualizer is not None:
+        return visualizer
+    cfg = SPHERE_MARKER_CFG.replace(prim_path=f"/Visuals/Depth/{name}/points")
+    cfg.markers["sphere"].radius = float(radius)
+    cfg.markers["sphere"].visual_material = sim_utils.PreviewSurfaceCfg(diffuse_color=color)
+    visualizer = VisualizationMarkers(cfg)
+    setattr(env, attr_name, visualizer)
+    return visualizer
+
+
+def _get_depth_frame_visualizer(env: ManagerBasedEnv, name: str, scale: float) -> VisualizationMarkers:
+    """创建或复用深度相机坐标轴可视化器。"""
+    attr_name = f"_depth_frame_visualizer_{name}"
+    visualizer = getattr(env, attr_name, None)
+    if visualizer is not None:
+        return visualizer
+    cfg = FRAME_MARKER_CFG.replace(prim_path=f"/Visuals/Depth/{name}/frame")
+    frame_cfg = cfg.markers.get("frame", None)
+    if frame_cfg is not None:
+        frame_cfg.scale = (float(scale), float(scale), float(scale))
+    visualizer = VisualizationMarkers(cfg)
+    setattr(env, attr_name, visualizer)
+    return visualizer
+
+
+def _debug_visualize_depth_points(
+    env: ManagerBasedEnv,
+    sensor_name: str,
+    depth_image: torch.Tensor,
+    depth_max: float,
+    debug_env_id: int,
+    stride: int,
+    radius: float,
+    frame_vis: bool,
+    frame_scale: float,
+) -> None:
+    """在 GUI 模式下，用 ray_hits_w 可视化深度相机看到的空间点。"""
+    if debug_env_id < 0 or debug_env_id >= env.num_envs:
+        return
+    if stride <= 0:
+        raise ValueError("debug_stride must be positive.")
+
+    sensor = env.scene.sensors.get(sensor_name, None)
+    if sensor is None or not hasattr(sensor, "ray_hits_w"):
+        return
+
+    image_shape = getattr(sensor, "image_shape", None)
+    if image_shape is None:
+        return
+    h, w = int(image_shape[0]), int(image_shape[1])
+
+    ray_hits = sensor.ray_hits_w[debug_env_id]
+    if ray_hits.numel() != h * w * 3:
+        return
+    points = ray_hits.view(h, w, 3)
+
+    if frame_vis:
+        data = sensor.data
+        if hasattr(data, "pos_w") and hasattr(data, "quat_w_world"):
+            pos_w = data.pos_w[debug_env_id].unsqueeze(0)
+            quat_w = data.quat_w_world[debug_env_id].unsqueeze(0)
+            frame_viz = _get_depth_frame_visualizer(env, sensor_name, frame_scale)
+            frame_viz.visualize(translations=pos_w, orientations=quat_w)
+
+    if depth_image.shape[-2:] != (h, w):
+        return
+    depth = depth_image[debug_env_id]
+    valid_mask = depth < depth_max
+
+    if stride > 1:
+        points = points[::stride, ::stride]
+        valid_mask = valid_mask[::stride, ::stride]
+
+    points = points[valid_mask]
+    points = points[torch.all(torch.isfinite(points), dim=-1)]
+    if points.numel() == 0:
+        return
+
+    if "back" in sensor_name:
+        color = (0.0, 1.0, 0.0)
+    else:
+        color = (0.0, 0.0, 1.0)
+    visualizer = _get_depth_debug_visualizer(env, sensor_name, radius, color)
+    visualizer.visualize(translations=points)
 
 
 def terrain_heightmap(

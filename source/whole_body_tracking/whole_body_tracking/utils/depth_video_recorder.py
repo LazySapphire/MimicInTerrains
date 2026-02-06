@@ -29,6 +29,7 @@ class DepthVideoRecorderWrapper(gym.Wrapper):
         video_interval: int,
         fps: float,
         prefix: str = "depth",
+        macro_block_size: int = 16,
     ) -> None:
         super().__init__(env)
         self.enabled = bool(enabled)
@@ -37,6 +38,7 @@ class DepthVideoRecorderWrapper(gym.Wrapper):
         self.video_interval = int(video_interval)
         self.fps = float(fps)
         self.prefix = str(prefix)
+        self.macro_block_size = int(macro_block_size)
 
         self._base_env = env.unwrapped
         self._step_count = 0
@@ -84,6 +86,18 @@ class DepthVideoRecorderWrapper(gym.Wrapper):
             frame = np.repeat(frame[:, :, None], 3, axis=2)
         return frame
 
+    def _pad_frame(self, frame: np.ndarray) -> np.ndarray:
+        """Pad frame to macro block size with black pixels if needed."""
+        block = self.macro_block_size
+        if block <= 1:
+            return frame
+        h, w = frame.shape[:2]
+        pad_h = (block - (h % block)) % block
+        pad_w = (block - (w % block)) % block
+        if pad_h == 0 and pad_w == 0:
+            return frame
+        return np.pad(frame, ((0, pad_h), (0, pad_w), (0, 0)), mode="constant", constant_values=0)
+
     def _start_recording(self) -> None:
         self._recording = True
         self._frames_head = []
@@ -118,8 +132,8 @@ class DepthVideoRecorderWrapper(gym.Wrapper):
     def _maybe_capture(self) -> None:
         if not self._recording:
             return
-        head_frame = self._capture_frame("depth_head")
-        back_frame = self._capture_frame("depth_back")
+        head_frame = self._pad_frame(self._capture_frame("depth_head"))
+        back_frame = self._pad_frame(self._capture_frame("depth_back"))
         self._frames_head.append(head_frame)
         self._frames_back.append(back_frame)
         if self._writer_head is not None:

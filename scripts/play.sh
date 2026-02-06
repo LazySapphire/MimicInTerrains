@@ -1,11 +1,5 @@
 variable HYDRA_FULL_ERROR=1
 
-DEPTH_VIDEO=0
-DEPTH_VIDEO_ARGS=""
-if [ "$DEPTH_VIDEO" -eq 1 ]; then
-    DEPTH_VIDEO_ARGS="--depth_video"
-fi
-
 # # * play Flat
 
 # python scripts/rsl_rl/play.py \
@@ -31,9 +25,9 @@ fi
 python scripts/rsl_rl/play.py \
 --task=Tracking-Play-G1-Wo-State-Estimation-v0 \
 --num_envs=2 \
---load_run 2026-01-27_22-03-43_dance_rsm \
+--load_run 2026-02-06_22-12-33_Rough_ \
 --motion_type dance \
 --motion_start 0 \
 --motion_length 10000 \
---checkpoint model_30000.pt \
-$DEPTH_VIDEO_ARGS
+--checkpoint model_0.pt \
+# # --depth_video \

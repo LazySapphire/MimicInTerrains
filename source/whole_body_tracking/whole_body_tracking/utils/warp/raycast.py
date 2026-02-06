@@ -49,7 +49,8 @@ def raycast_mesh_grouped(
     mesh_ids_slice_for_group = mesh_ids_slice_for_group.to(torch_device).view(-1).contiguous()
     num_rays = ray_starts.shape[0]
     # create output tensor for the ray hits
-    ray_hits = torch.full((num_rays, 3), max_dist, device=torch_device).contiguous()
+    # NOTE: explicitly set dtype to avoid integer defaults when max_dist is an int
+    ray_hits = torch.full((num_rays, 3), float(max_dist), device=torch_device, dtype=ray_starts.dtype).contiguous()
     # map the memory to warp arrays
     mesh_prototype_ids_wp = wp.from_torch(mesh_prototype_ids, dtype=wp.uint64)
     mesh_transforms_wp = wp.from_torch(mesh_transforms, dtype=wp.transform)
@@ -62,14 +63,14 @@ def raycast_mesh_grouped(
     ray_hits_wp = wp.from_torch(ray_hits, dtype=wp.vec3)
 
     if return_distance:
-        ray_distance = torch.full((num_rays,), float("inf"), device=torch_device).contiguous()
+        ray_distance = torch.full((num_rays,), float("inf"), device=torch_device, dtype=ray_starts.dtype).contiguous()
         ray_distance_wp = wp.from_torch(ray_distance, dtype=wp.float32)
     else:
         ray_distance = None
         ray_distance_wp = wp.empty((1,), dtype=wp.float32, device=torch_device)
 
     if return_normal:
-        ray_normal = torch.full((num_rays, 3), float("inf"), device=torch_device).contiguous()
+        ray_normal = torch.full((num_rays, 3), float("inf"), device=torch_device, dtype=ray_starts.dtype).contiguous()
         ray_normal_wp = wp.from_torch(ray_normal, dtype=wp.vec3)
     else:
         ray_normal = None
