@@ -1,4 +1,8 @@
-# 视觉输入（高程图）说明
+# 视觉输入（高程图）说明（历史方案）
+
+> 更新说明：当前项目已新增“深度视觉 actor + 高程图 critic 特权”的主方案。  
+> 请优先参考：`source/whole_body_tracking/whole_body_tracking/tasks/tracking/guide/DEPTH_VISION_GUIDE.md`。  
+> 本文档保留用于记录旧版“heightmap 作为视觉输入”的实现细节。
 
 本文档汇总高程图观测与其在策略中的卷积处理方式，便于后续调参与维护。
 
@@ -17,6 +21,8 @@
 - **方向对齐**：正方形边平行/垂直于机器人前向向量（仅使用 yaw，忽略 roll/pitch）。
 - **分辨率**：默认 `32 x 32`，输出为扁平化的 `1024` 维向量。
 - **高度查询路径**：复用 `MotionCommand._terrain_heights_at_xy()`，优先走 heightfield / 缓存，回退到 raycast。
+- **缓存精度**：地形高度缓存分辨率已提升到 `1cm`（更尖锐的地形变化）。
+- **高度语义**：当前输出为 `pelvis_z - ground_z` 的相对高度差图（pelvis 在地面上方时为正值，负值被截断为 0）。
 - **越界与失败回退**：若查询失败或越界，回退到环境原点高度。
 
 对应实现：

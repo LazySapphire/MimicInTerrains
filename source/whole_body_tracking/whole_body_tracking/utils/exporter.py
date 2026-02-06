@@ -13,6 +13,7 @@ from isaaclab.envs import ManagerBasedRLEnv
 from isaaclab_rl.rsl_rl.exporter import _OnnxPolicyExporter
 
 from whole_body_tracking.tasks.tracking.mdp import MotionCommand
+from whole_body_tracking.utils.depth_vision_actor_critic import DepthEmbedding, DepthVisionActorCritic
 from whole_body_tracking.utils.heightmap_actor_critic import HeightmapActorCritic, HeightmapEmbedding
 
 
@@ -58,6 +59,12 @@ class _OnnxMotionPolicyExporter(_OnnxPolicyExporter):
         # 若是带视觉编码的策略，则替换为包含编码器的导出 wrapper。
         if isinstance(actor_critic, HeightmapActorCritic) and actor_critic._heightmap_enabled:  # type: ignore[attr-defined]
             self.actor = _OnnxHeightmapActorWrapper(env, actor_critic, normalizer)
+            self.normalizer = torch.nn.Identity()
+            self._obs_dim = self.actor.obs_dim
+        elif isinstance(actor_critic, DepthVisionActorCritic) and (
+            actor_critic._depth_head_enabled or actor_critic._depth_back_enabled  # type: ignore[attr-defined]
+        ):
+            self.actor = _OnnxDepthActorWrapper(env, actor_critic, normalizer)
             self.normalizer = torch.nn.Identity()
             self._obs_dim = self.actor.obs_dim
 
@@ -140,6 +147,52 @@ class _OnnxHeightmapActorWrapper(torch.nn.Module):
             cursor += dim
             if group == self.heightmap_group_name:
                 group_obs = self.heightmap_embedding(group_obs)
+            obs_list.append(group_obs)
+        actor_obs = torch.cat(obs_list, dim=-1)
+        actor_obs = self.normalizer(actor_obs)
+        return self.actor(actor_obs)
+
+
+class _OnnxDepthActorWrapper(torch.nn.Module):
+    """ONNX 导出用的 wrapper：在前向中包含深度编码器。"""
+
+    def __init__(self, env: ManagerBasedRLEnv, actor_critic: DepthVisionActorCritic, normalizer=None):
+        super().__init__()
+        self.actor = copy.deepcopy(actor_critic.actor)
+        self.depth_head_embedding: DepthEmbedding | None = None
+        self.depth_back_embedding: DepthEmbedding | None = None
+        if actor_critic.depth_head_embedding is not None:
+            self.depth_head_embedding = copy.deepcopy(actor_critic.depth_head_embedding)
+        if actor_critic.depth_back_embedding is not None:
+            self.depth_back_embedding = copy.deepcopy(actor_critic.depth_back_embedding)
+        self.obs_groups = actor_critic.obs_groups
+        self.depth_head_group_name = actor_critic.depth_head_group_name
+        self.depth_back_group_name = actor_critic.depth_back_group_name
+
+        obs = get_env_observations(env)
+        self._group_dims: dict[str, int] = {}
+        for group in self.obs_groups["policy"]:
+            if group not in obs:
+                raise ValueError(f"Observation group '{group}' not found for ONNX export.")
+            self._group_dims[group] = int(obs[group].shape[-1])
+        self.obs_dim = sum(self._group_dims.values())
+
+        if normalizer is not None:
+            self.normalizer = copy.deepcopy(normalizer)
+        else:
+            self.normalizer = copy.deepcopy(actor_critic.actor_obs_normalizer)
+
+    def forward(self, obs_flat: torch.Tensor) -> torch.Tensor:
+        obs_list: list[torch.Tensor] = []
+        cursor = 0
+        for group in self.obs_groups["policy"]:
+            dim = self._group_dims[group]
+            group_obs = obs_flat[:, cursor : cursor + dim]
+            cursor += dim
+            if group == self.depth_head_group_name and self.depth_head_embedding is not None:
+                group_obs = self.depth_head_embedding(group_obs)
+            elif group == self.depth_back_group_name and self.depth_back_embedding is not None:
+                group_obs = self.depth_back_embedding(group_obs)
             obs_list.append(group_obs)
         actor_obs = torch.cat(obs_list, dim=-1)
         actor_obs = self.normalizer(actor_obs)

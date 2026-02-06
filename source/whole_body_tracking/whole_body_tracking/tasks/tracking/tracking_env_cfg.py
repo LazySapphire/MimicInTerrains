@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import MISSING
+import math
 
 import isaaclab.sim as sim_utils
 from isaaclab.assets import ArticulationCfg, AssetBaseCfg
@@ -12,9 +13,11 @@ from isaaclab.managers import RewardTermCfg as RewTerm
 from isaaclab.managers import SceneEntityCfg
 from isaaclab.managers import TerminationTermCfg as DoneTerm
 from isaaclab.scene import InteractiveSceneCfg
-from isaaclab.sensors import ContactSensorCfg
+from isaaclab.sensors import ContactSensorCfg, patterns
 from isaaclab.terrains import TerrainImporterCfg
 import isaaclab.terrains as terrain_gen
+
+from whole_body_tracking.sensors import GroupedRayCasterCameraCfg
 
 ##
 # Pre-defined configs
@@ -40,7 +43,8 @@ VELOCITY_RANGE = {
 }
 
 # 地形高度缓存精度（米），用于地面高度快速查询。
-TERRAIN_HEIGHT_CACHE_RESOLUTION = 0.05
+# 提升到 1cm，有利于更尖锐的地形变化（训练阶段影响较小）。
+TERRAIN_HEIGHT_CACHE_RESOLUTION = 0.01
 
 # 不同地形的数量占比
 PROPOTION_TERRAIN_FLAT      = 0.25
@@ -50,6 +54,16 @@ PROPOTION_TERRAIN_SLOPE     = 0.125
 PROPOTION_TERRAIN_SLOPE_INV = 0.125
 PROPOTION_TERRAIN_STAIR     = 0.125
 PROPOTION_TERRAIN_STAIR_INV = 0.125
+
+# G1 网格名称与 link 名不一致时的辅助映射（用于 grouped ray caster 合并 mesh）。
+G1_AUX_MESH_AND_LINK_NAMES = {
+    "torso_link_rev_1_0": None,
+    "waist_yaw_link_rev_1_0": "waist_yaw_link",
+    "waist_roll_link_rev_1_0": "waist_roll_link",
+    "head_link": "head_link",
+    "left_rubber_hand": "left_rubber_hand",
+    "right_rubber_hand": "right_rubber_hand",
+}
 
 ROUGH_TERRAINS_CFG = terrain_gen.TerrainGeneratorCfg(
     size=(10.0, 10.0),  # 一块地形的长宽(m)
@@ -63,8 +77,8 @@ ROUGH_TERRAINS_CFG = terrain_gen.TerrainGeneratorCfg(
     use_cache=False,
     curriculum=True,
     sub_terrains={
-        # 平地
-        "flat": terrain_gen.MeshPlaneTerrainCfg(proportion=PROPOTION_TERRAIN_FLAT),
+        # # 平地
+        # "flat": terrain_gen.MeshPlaneTerrainCfg(proportion=PROPOTION_TERRAIN_FLAT),
 
         # 凸台楼梯
         "pyramid_stairs": terrain_gen.MeshPyramidStairsTerrainCfg(
@@ -207,6 +221,65 @@ class MySceneCfg(InteractiveSceneCfg):
             texture_file=f"{ISAAC_NUCLEUS_DIR}/Materials/Textures/Skies/PolyHaven/kloofendal_43d_clear_puresky_4k.hdr",
         ),
     )
+    # 头部深度相机（raycast depth + 单帧）。
+    # mesh_prim_paths 必须是全局路径（以 "/" 开头）。此处用 env regex 明确指向所有环境下的机器人。
+    depth_camera_head = GroupedRayCasterCameraCfg(
+        prim_path="{ENV_REGEX_NS}/Robot/torso_link",
+        mesh_prim_paths=[
+            "/World/ground/",
+            "/World/envs/env_.*/Robot/(?!.*torso_link).*",
+        ],
+        offset=GroupedRayCasterCameraCfg.OffsetCfg(
+            pos=(0.0487988662332928, 0.01, 0.4378029937970051),
+            rot=(0.9135367613482678, 0.004363309284746571, 0.4067366430758002, 0.0),
+            convention="world",
+        ),
+        attach_yaw_only=False,
+        pattern_cfg=patterns.PinholeCameraPatternCfg(
+            focal_length=1.0,
+            horizontal_aperture=2 * math.tan(math.radians(89.51) / 2),  # fovx
+            vertical_aperture=2 * math.tan(math.radians(58.29) / 2),  # fovy
+            width=64,
+            height=36,
+        ),
+        data_types=["distance_to_image_plane"],
+        # update_period 会在 TrackingEnvCfg.__post_init__ 中对齐到 sim.dt
+        update_period=0.02,
+        debug_vis=False,
+        depth_clipping_behavior="max",
+        aux_mesh_and_link_names=G1_AUX_MESH_AND_LINK_NAMES,
+        min_distance=0.1,
+        max_distance=2.5,
+    )
+    # 背部深度相机：挂载 torso_link，参数与头部相机一致，位姿不同。
+    depth_camera_back = GroupedRayCasterCameraCfg(
+        prim_path="{ENV_REGEX_NS}/Robot/torso_link",
+        mesh_prim_paths=[
+            "/World/ground/",
+            "/World/envs/env_.*/Robot/(?!.*torso_link).*",
+        ],
+        offset=GroupedRayCasterCameraCfg.OffsetCfg(
+            pos=(-0.09, -0.01, 0.0235),
+            rot=(-0.924, 0.0, 0.383, 0.0),
+            convention="world",
+        ),
+        attach_yaw_only=False,
+        pattern_cfg=patterns.PinholeCameraPatternCfg(
+            focal_length=1.0,
+            horizontal_aperture=2 * math.tan(math.radians(89.51) / 2),  # fovx
+            vertical_aperture=2 * math.tan(math.radians(58.29) / 2),  # fovy
+            width=64,
+            height=36,
+        ),
+        data_types=["distance_to_image_plane"],
+        # update_period 会在 TrackingEnvCfg.__post_init__ 中对齐到 sim.dt
+        update_period=0.02,
+        debug_vis=False,
+        depth_clipping_behavior="max",
+        aux_mesh_and_link_names=G1_AUX_MESH_AND_LINK_NAMES,
+        min_distance=0.1,
+        max_distance=2.5,
+    )
     contact_forces = ContactSensorCfg(
         prim_path="{ENV_REGEX_NS}/Robot/.*", history_length=3, track_air_time=True, force_threshold=10.0, debug_vis=True
     )
@@ -309,10 +382,52 @@ class ObservationsCfg:
             self.enable_corruption = False
             self.concatenate_terms = True
 
+    @configclass
+    class DepthHeadCfg(ObsGroup):
+        """头部深度视觉观测（单帧）。"""
+
+        depth_image = ObsTerm(
+            func=mdp.depth_image,
+            # 单帧深度预处理：
+            # normalize -> flatten（不做裁剪、模糊、resize）
+            params={
+                "sensor_cfg": SceneEntityCfg("depth_camera_head"),
+                "data_type": "distance_to_image_plane",
+                "depth_range": (0.3, 2.5),
+                "normalize": True,
+                "flatten_output": True,
+            },
+        )
+
+        def __post_init__(self):
+            self.enable_corruption = False
+            self.concatenate_terms = True
+
+    @configclass
+    class DepthBackCfg(ObsGroup):
+        """背部深度视觉观测（单帧）。"""
+
+        depth_image = ObsTerm(
+            func=mdp.depth_image,
+            params={
+                "sensor_cfg": SceneEntityCfg("depth_camera_back"),
+                "data_type": "distance_to_image_plane",
+                "depth_range": (0.3, 2.5),
+                "normalize": True,
+                "flatten_output": True,
+            },
+        )
+
+        def __post_init__(self):
+            self.enable_corruption = False
+            self.concatenate_terms = True
+
     # observation groups
     policy: PolicyCfg = PolicyCfg()
     critic: PrivilegedCfg = PrivilegedCfg()
     heightmap: HeightmapCfg = HeightmapCfg()
+    depth_head: DepthHeadCfg = DepthHeadCfg()
+    depth_back: DepthBackCfg = DepthBackCfg()
 
 
 @configclass
@@ -478,9 +593,9 @@ class CurriculumCfg:
 class TrackingEnvCfg(ManagerBasedRLEnvCfg):
     """Configuration for the locomotion velocity-tracking environment."""
 
-    # 视觉开关优先级：
-    # - True: 由任务的 visual_heightmap_mode 决定视觉启用/置零（默认）。
-    # - False: 由策略配置决定（如 heightmap_size / heightmap_force_zero_embedding）。
+    # 视觉开关优先级（高程图与深度共用）：
+    # - True: 由任务配置（visual_heightmap_mode / visual_depth_mode）驱动视觉启用（默认）。
+    # - False: 由策略配置决定（如 depth_head_size / depth_back_size）。
     visual_heightmap_use_task_mode: bool = True
     # Scene settings
     scene: MySceneCfg = MySceneCfg(num_envs=4096, env_spacing=2.5)
@@ -504,6 +619,12 @@ class TrackingEnvCfg(ManagerBasedRLEnvCfg):
         self.sim.render_interval = self.decimation
         self.sim.physics_material = self.scene.terrain.physics_material
         self.sim.physx.gpu_max_rigid_patch_count = 10 * 2**15
+        # 深度相机更新周期与控制周期对齐（控制频率=sim.dt）。
+        control_period = float(self.sim.dt)
+        if getattr(self.scene, "depth_camera_head", None) is not None:
+            self.scene.depth_camera_head.update_period = control_period  # type: ignore[union-attr]
+        if getattr(self.scene, "depth_camera_back", None) is not None:
+            self.scene.depth_camera_back.update_period = control_period  # type: ignore[union-attr]
         # viewer settings
         self.viewer.eye = (-1.5, -1.5, 1.5) # 镜头初始化位置
         self.viewer.lookat = (0.0, 0.0, 1.0)

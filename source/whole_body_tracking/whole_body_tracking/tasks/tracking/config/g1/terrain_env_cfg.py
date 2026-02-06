@@ -12,6 +12,8 @@ from whole_body_tracking.tasks.tracking.tracking_env_cfg import PLAY_TERRAINS_CF
 class G1RoughEnvCfg(TrackingEnvCfg):
     # 视觉高程图开关："off" | "zero" | "on"
     visual_heightmap_mode: str = "on"
+    # 深度视觉开关："off" | "on"
+    visual_depth_mode: str = "on"
 
     def __post_init__(self):
         super().__post_init__()
@@ -60,6 +62,19 @@ class G1RoughEnvCfg(TrackingEnvCfg):
         else:
             raise ValueError(f"Invalid visual_heightmap_mode: {mode}. Use 'off', 'zero', or 'on'.")
 
+        # 根据配置控制深度视觉观测组。
+        depth_mode = getattr(self, "visual_depth_mode", "on")
+        if depth_mode == "off":
+            # 彻底关闭深度观测组；同时关闭对应相机传感器避免额外开销。
+            self.observations.depth_head = None  # type: ignore
+            self.observations.depth_back = None  # type: ignore
+            self.scene.depth_camera_head = None  # type: ignore
+            self.scene.depth_camera_back = None  # type: ignore
+        elif depth_mode == "on":
+            pass
+        else:
+            raise ValueError(f"Invalid visual_depth_mode: {depth_mode}. Use 'off' or 'on'.")
+
 
 @configclass
 class G1RoughWoStateEstimationEnvCfg(G1RoughEnvCfg):
@@ -73,6 +88,7 @@ class G1RoughWoStateEstimationEnvCfg(G1RoughEnvCfg):
 @configclass
 class G1FlatEnvCfg(G1RoughEnvCfg):
     visual_heightmap_mode: str = "on"
+    visual_depth_mode: str = "on"
 
     def __post_init__(self):
         super().__post_init__()

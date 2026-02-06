@@ -18,17 +18,39 @@ class HeightmapActorCriticCfg(RslRlPpoActorCriticCfg):
 
 
 @configclass
+class DepthVisionActorCriticCfg(RslRlPpoActorCriticCfg):
+    class_name: str = "DepthVisionActorCritic"
+    # 单帧深度图扁平长度（默认 36x64）；会在 runner 中自动与环境观测维度对齐。
+    depth_head_size: int = 36 * 64
+    depth_back_size: int = 36 * 64
+    # 深度图原始尺寸（H, W），用于恢复到 Conv2d 输入。
+    depth_image_shape: tuple[int, int] = (36, 64)
+    # 统一使用：channels=[16,32,32], kernels=[5,3,3], strides=[2,2,1], embedding=64
+    depth_output_size: int = 64
+    depth_channels: list[int] = [16, 32, 32]
+    depth_kernel_sizes: list[int] = [5, 3, 3]
+    depth_strides: list[int] = [2, 2, 1]
+    # 特权高度图（critic）使用同样的卷积参数
+    heightmap_size: int = 32 * 32
+    heightmap_image_shape: tuple[int, int] = (32, 32)
+    heightmap_output_size: int = 64
+    heightmap_channels: list[int] = [16, 32, 32]
+    heightmap_kernel_sizes: list[int] = [5, 3, 3]
+    heightmap_strides: list[int] = [2, 2, 1]
+
+
+@configclass
 class G1RoughPPORunnerCfg(RslRlOnPolicyRunnerCfg):
     num_steps_per_env = 24
     max_iterations = 30000 + 50
     save_interval = 2500
     experiment_name = "g1_rough"
     empirical_normalization = True
-    policy = HeightmapActorCriticCfg(
+    policy = DepthVisionActorCriticCfg(
         init_noise_std=1.0,
         actor_hidden_dims=[512, 256, 128],
         critic_hidden_dims=[512, 256, 128],
-        activation="elu",
+        activation="relu",
     )
     algorithm = RslRlPpoAlgorithmCfg(
         value_loss_coef=1.0,

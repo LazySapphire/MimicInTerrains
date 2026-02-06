@@ -8,11 +8,13 @@ from rsl_rl.runners.on_policy_runner import OnPolicyRunner
 from isaaclab_rl.rsl_rl import export_policy_as_onnx
 
 import wandb
+from whole_body_tracking.utils.depth_vision_actor_critic import DepthVisionActorCritic
 from whole_body_tracking.utils.exporter import attach_onnx_metadata, export_motion_policy_as_onnx, get_env_observations
 from whole_body_tracking.utils.heightmap_actor_critic import HeightmapActorCritic
 
 # 将自定义策略类注册到 rsl_rl 的 runner 命名空间，确保 class_name 可被 eval 找到。
 rsl_on_policy_runner.HeightmapActorCritic = HeightmapActorCritic
+rsl_on_policy_runner.DepthVisionActorCritic = DepthVisionActorCritic
 
 
 def _resolve_visual_heightmap_mode(env) -> str:
@@ -21,6 +23,14 @@ def _resolve_visual_heightmap_mode(env) -> str:
     if cfg is None:
         return "on"
     return getattr(cfg, "visual_heightmap_mode", "on")
+
+
+def _resolve_visual_depth_mode(env) -> str:
+    """从 env.cfg 读取深度视觉模式，默认返回 'on'。"""
+    cfg = getattr(env.unwrapped, "cfg", None)
+    if cfg is None:
+        return "on"
+    return getattr(cfg, "visual_depth_mode", "on")
 
 
 def _use_task_visual_heightmap_mode(env) -> bool:
@@ -118,6 +128,87 @@ def _configure_heightmap_policy(env, train_cfg: dict) -> dict:
     return cfg
 
 
+def _configure_depth_vision_policy(env, train_cfg: dict) -> dict:
+    """配置深度视觉策略：actor 用 depth，critic 保留地形特权 heightmap。"""
+    cfg = copy.deepcopy(train_cfg)
+    policy_cfg = cfg.get("policy", {})
+    if policy_cfg.get("class_name") != "DepthVisionActorCritic":
+        return cfg
+
+    depth_mode = _resolve_visual_depth_mode(env)
+    heightmap_mode = _resolve_visual_heightmap_mode(env)
+
+    obs = get_env_observations(env)
+    obs_groups_cfg = cfg.get("obs_groups", {})
+    policy_groups = list(obs_groups_cfg.get("policy", ["policy"]))
+    critic_groups = list(obs_groups_cfg.get("critic", ["critic"]))
+
+    # actor 只吃深度视觉，不吃地形特权 heightmap。
+    policy_groups = [g for g in policy_groups if g != "heightmap"]
+
+    if depth_mode == "off":
+        policy_cfg["depth_head_size"] = 0
+        policy_cfg["depth_back_size"] = 0
+        policy_groups = [g for g in policy_groups if g not in ("depth_head", "depth_back")]
+    elif depth_mode == "on":
+        # 确保头/背深度组进入 actor obs_groups
+        if "depth_head" not in policy_groups:
+            policy_groups.append("depth_head")
+        if "depth_back" not in policy_groups:
+            policy_groups.append("depth_back")
+        if "depth_head" not in obs or "depth_back" not in obs:
+            raise ValueError(
+                "depth_head/depth_back group not found in observations. Please enable depth observation in task config."
+            )
+        depth_head_size = int(obs["depth_head"].shape[-1])
+        depth_back_size = int(obs["depth_back"].shape[-1])
+        if "depth_head_size" in policy_cfg and int(policy_cfg["depth_head_size"]) not in (0, depth_head_size):
+            raise ValueError("depth_head_size does not match head depth observation dimension.")
+        if "depth_back_size" in policy_cfg and int(policy_cfg["depth_back_size"]) not in (0, depth_back_size):
+            raise ValueError("depth_back_size does not match back depth observation dimension.")
+        policy_cfg["depth_head_size"] = depth_head_size
+        policy_cfg["depth_back_size"] = depth_back_size
+        # 自动同步 depth_image_shape，避免与环境 resize_shape 不一致。
+        env_cfg = getattr(env.unwrapped, "cfg", None)
+        if env_cfg is not None and getattr(env_cfg.observations, "depth_head", None) is not None:
+            params = env_cfg.observations.depth_head.depth_image.params
+            resize_shape = params.get("resize_shape", None)
+            if resize_shape is not None:
+                policy_cfg["depth_image_shape"] = tuple(resize_shape)
+            else:
+                camera_cfg = getattr(getattr(env_cfg, "scene", None), "depth_camera_head", None)
+                pattern_cfg = getattr(camera_cfg, "pattern_cfg", None) if camera_cfg is not None else None
+                if pattern_cfg is not None:
+                    policy_cfg["depth_image_shape"] = (int(pattern_cfg.height), int(pattern_cfg.width))
+    else:
+        raise ValueError(f"Invalid visual_depth_mode: {depth_mode}. Use 'off' or 'on'.")
+
+    # critic 继续使用地形特权输入（heightmap），提升价值函数训练稳定性。
+    if heightmap_mode in ("on", "zero"):
+        if "heightmap" not in obs:
+            raise ValueError("heightmap group not found in observations.")
+        if "heightmap" not in critic_groups:
+            critic_groups.append("heightmap")
+        # 同步 heightmap_size / heightmap_image_shape
+        heightmap_size = int(obs["heightmap"].shape[-1])
+        if "heightmap_size" in policy_cfg and int(policy_cfg["heightmap_size"]) not in (0, heightmap_size):
+            raise ValueError("heightmap_size does not match heightmap observation dimension.")
+        policy_cfg["heightmap_size"] = heightmap_size
+        # 若是正方形高度图，自动推断 image_shape
+        side = int(heightmap_size**0.5)
+        if side * side == heightmap_size:
+            policy_cfg["heightmap_image_shape"] = (side, side)
+    elif heightmap_mode == "off":
+        critic_groups = [g for g in critic_groups if g != "heightmap"]
+    else:
+        raise ValueError(f"Invalid visual_heightmap_mode: {heightmap_mode}. Use 'off', 'zero', or 'on'.")
+
+    obs_groups_cfg["policy"] = policy_groups
+    obs_groups_cfg["critic"] = critic_groups
+    cfg["obs_groups"] = obs_groups_cfg
+    return cfg
+
+
 class MyOnPolicyRunner(OnPolicyRunner):
     def save(self, path: str, infos=None):
         """Save the model and training information."""
@@ -135,6 +226,7 @@ class MotionOnPolicyRunner(OnPolicyRunner):
         self, env: VecEnv, train_cfg: dict, log_dir: str | None = None, device="cpu", registry_name: str = None
     ):
         # 在构建 ActorCritic 之前，先同步视觉模式与 policy 配置/obs_groups。
+        train_cfg = _configure_depth_vision_policy(env, train_cfg)
         train_cfg = _configure_heightmap_policy(env, train_cfg)
         super().__init__(env, train_cfg, log_dir, device)
         self.registry_name = registry_name

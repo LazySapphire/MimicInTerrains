@@ -14,6 +14,7 @@ import cli_args  # isort: skip
 parser = argparse.ArgumentParser(description="Train an RL agent with RSL-RL.")
 parser.add_argument("--video", action="store_true", default=False, help="Record videos during training.")
 parser.add_argument("--video_length", type=int, default=200, help="Length of the recorded video (in steps).")
+parser.add_argument("--depth_video", action="store_true", default=False, help="Record depth videos (env0 only).")
 parser.add_argument(
     "--disable_fabric", action="store_true", default=False, help="Disable fabric and use USD I/O operations."
 )
@@ -39,7 +40,7 @@ cli_args.add_rsl_rl_args(parser)
 AppLauncher.add_app_launcher_args(parser)
 args_cli, hydra_args = parser.parse_known_args()
 # always enable cameras to record video
-if args_cli.video:
+if args_cli.video or args_cli.depth_video:
     args_cli.enable_cameras = True
 
 # clear out sys.argv for Hydra
@@ -75,6 +76,7 @@ from isaaclab_tasks.utils.hydra import hydra_task_config
 # Import extensions to set up environment tasks
 import whole_body_tracking.tasks  # noqa: F401
 from whole_body_tracking.utils.exporter import attach_onnx_metadata, export_motion_policy_as_onnx
+from whole_body_tracking.utils.depth_video_recorder import DepthVideoRecorderWrapper
 import whole_body_tracking.tasks.tracking.mdp as mdp
 
 
@@ -166,6 +168,18 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         print("[INFO] Recording videos during training.")
         print_dict(video_kwargs, nesting=4)
         env = gym.wrappers.RecordVideo(env, **video_kwargs)
+
+    if args_cli.depth_video:
+        depth_fps = 1.0 / (env_cfg.decimation * env_cfg.sim.dt)
+        env = DepthVideoRecorderWrapper(
+            env,
+            enabled=True,
+            log_dir=log_dir,
+            video_length=args_cli.video_length,
+            video_interval=0,
+            fps=depth_fps,
+            prefix="play",
+        )
 
     # convert to single-agent instance if required by the RL algorithm
     if isinstance(env.unwrapped, DirectMARLEnv):

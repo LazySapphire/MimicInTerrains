@@ -1,5 +1,11 @@
 variable HYDRA_FULL_ERROR=1
 
+DEPTH_VIDEO=0
+DEPTH_VIDEO_ARGS=""
+if [ "$DEPTH_VIDEO" -eq 1 ]; then
+    DEPTH_VIDEO_ARGS="--depth_video"
+fi
+
 # # * play Flat
 
 # python scripts/rsl_rl/play.py \
@@ -29,5 +35,5 @@ python scripts/rsl_rl/play.py \
 --motion_type dance \
 --motion_start 0 \
 --motion_length 10000 \
---checkpoint model_30000.pt
-
+--checkpoint model_30000.pt \
+$DEPTH_VIDEO_ARGS

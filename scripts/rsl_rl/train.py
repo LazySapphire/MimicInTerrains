@@ -20,6 +20,7 @@ parser = argparse.ArgumentParser(description="Train an RL agent with RSL-RL.")
 parser.add_argument("--video", action="store_true", default=False, help="Record videos during training.")
 parser.add_argument("--video_length", type=int, default=200, help="Length of the recorded video (in steps).")
 parser.add_argument("--video_interval", type=int, default=2000, help="Interval between video recordings (in steps).")
+parser.add_argument("--depth_video", action="store_true", default=False, help="Record depth videos (env0 only).")
 parser.add_argument("--num_envs", type=int, default=None, help="Number of environments to simulate.")
 parser.add_argument("--task", type=str, default=None, help="Name of the task.")
 parser.add_argument("--seed", type=int, default=None, help="Seed used for the environment")
@@ -33,7 +34,7 @@ cli_args.add_rsl_rl_args(parser)
 AppLauncher.add_app_launcher_args(parser)
 args_cli, hydra_args = parser.parse_known_args()
 
-# always enable cameras to record video
+# only enable RTX cameras for RGB video; depth_video uses raycast sensors and does not need RTX
 if args_cli.video:
     args_cli.enable_cameras = True
 
@@ -72,6 +73,7 @@ from isaaclab_tasks.utils.hydra import hydra_task_config
 # Import extensions to set up environment tasks
 import whole_body_tracking.tasks  # noqa: F401
 from whole_body_tracking.utils.my_on_policy_runner import MotionOnPolicyRunner as OnPolicyRunner
+from whole_body_tracking.utils.depth_video_recorder import DepthVideoRecorderWrapper
 
 torch.backends.cuda.matmul.allow_tf32 = True
 torch.backends.cudnn.allow_tf32 = True
@@ -186,6 +188,19 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         print("[INFO] Recording videos during training.")
         print_dict(video_kwargs, nesting=4)
         env = gym.wrappers.RecordVideo(env, **video_kwargs)
+
+    # 深度相机视频（env0）：与控制周期一致的 FPS。
+    if args_cli.depth_video:
+        depth_fps = 1.0 / (env_cfg.decimation * env_cfg.sim.dt)
+        env = DepthVideoRecorderWrapper(
+            env,
+            enabled=True,
+            log_dir=log_dir,
+            video_length=args_cli.video_length,
+            video_interval=args_cli.video_interval,
+            fps=depth_fps,
+            prefix="train",
+        )
 
     # convert to single-agent instance if required by the RL algorithm
     if isinstance(env.unwrapped, DirectMARLEnv):
