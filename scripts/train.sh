@@ -18,9 +18,9 @@ python scripts/rsl_rl/train.py \
 --task=Tracking-Rough-G1-Wo-State-Estimation-v0 \
 --logger tensorboard \
 --run_name Rough \
---num_envs 1 \
+--num_envs 4096 \
 --motion_type dance \
-# --headless \
+--headless \
 # --depth_video \
 
 

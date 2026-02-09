@@ -60,6 +60,7 @@ import json
 import numpy as np 
 
 from whole_body_tracking.utils.my_on_policy_runner import MotionOnPolicyRunner as OnPolicyRunner
+from whole_body_tracking.utils.nan_safe_env import NaNGuardConfig, NaNSafeVecEnvWrapper
 
 from isaaclab.envs import (
     DirectMARLEnv,
@@ -187,6 +188,9 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
 
     # wrap around environment for rsl-rl
     env = RslRlVecEnvWrapper(env)
+    nan_guard_cfg = NaNGuardConfig.from_env()
+    if nan_guard_cfg.reset_on_nan or nan_guard_cfg.raise_on_excess:
+        env = NaNSafeVecEnvWrapper(env, nan_guard_cfg, log_dir=log_dir)
 
     # load previously trained model
     ppo_runner = OnPolicyRunner(env, agent_cfg.to_dict(), log_dir=None, device=agent_cfg.device)

@@ -123,8 +123,8 @@ ROUGH_TERRAINS_CFG = terrain_gen.TerrainGeneratorCfg(
     use_cache=False,
     curriculum=True,
     sub_terrains={
-        # # 平地
-        # "flat": terrain_gen.MeshPlaneTerrainCfg(proportion=PROPOTION_TERRAIN_FLAT),
+        # 平地
+        "flat": terrain_gen.MeshPlaneTerrainCfg(proportion=PROPOTION_TERRAIN_FLAT),
 
         # 凸台楼梯
         "pyramid_stairs": terrain_gen.MeshPyramidStairsTerrainCfg(

@@ -291,6 +291,12 @@ class HeightmapActorCritic(nn.Module):
                 std = torch.exp(log_std).expand_as(mean)
             else:
                 raise ValueError(f"Unknown standard deviation type: {self.noise_std_type}. Should be 'scalar' or 'log'")
+        # Guard against NaN/Inf to avoid invalid Normal parameters.
+        if not torch.isfinite(mean).all():
+            mean = torch.nan_to_num(mean, nan=0.0, posinf=0.0, neginf=0.0)
+        if not torch.isfinite(std).all():
+            std = torch.nan_to_num(std, nan=self.min_std, posinf=self.max_std, neginf=self.min_std)
+        std = std.clamp(min=self.min_std, max=self.max_std)
         self.distribution = Normal(mean, std)
 
     def act(self, obs: TensorDict, **kwargs: dict[str, Any]) -> torch.Tensor:

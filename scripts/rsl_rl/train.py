@@ -9,6 +9,7 @@
 
 import argparse
 import sys
+import re
 
 from isaaclab.app import AppLauncher
 
@@ -73,6 +74,7 @@ from isaaclab_tasks.utils.hydra import hydra_task_config
 # Import extensions to set up environment tasks
 import whole_body_tracking.tasks  # noqa: F401
 from whole_body_tracking.utils.my_on_policy_runner import MotionOnPolicyRunner as OnPolicyRunner
+from whole_body_tracking.utils.nan_safe_env import NaNGuardConfig, NaNSafeVecEnvWrapper
 from whole_body_tracking.utils.depth_video_recorder import DepthVideoRecorderWrapper
 
 torch.backends.cuda.matmul.allow_tf32 = True
@@ -208,6 +210,10 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
 
     # wrap around environment for rsl-rl
     env = RslRlVecEnvWrapper(env)   #*# type: ignore
+    # Guard against NaN/Inf in actions/observations/rewards. Configurable via env vars.
+    nan_guard_cfg = NaNGuardConfig.from_env()
+    if nan_guard_cfg.reset_on_nan or nan_guard_cfg.raise_on_excess:
+        env = NaNSafeVecEnvWrapper(env, nan_guard_cfg, log_dir=log_dir)
 
     # create runner from rsl-rl
     runner = OnPolicyRunner(
@@ -250,6 +256,61 @@ def setup_run_logging(log_dir: str) -> str:
     log_file = open(log_path, "a", buffering=1)
     stdout = sys.stdout
     stderr = sys.stderr
+    filter_training_logs = os.getenv("WBT_LOG_FILTER_TRAINING", "1") not in ("0", "false", "False")
+    filter_patterns = [
+        r"^\s*Learning iteration",
+        r"^\s*Computation:",
+        r"^\s*Mean ",
+        r"^\s*Episode_Reward/",
+        r"^\s*Episode_Termination/",
+        r"^\s*Metrics/",
+        r"^\s*Total timesteps:",
+        r"^\s*Iteration time:",
+        r"^\s*Time elapsed:",
+        r"^\s*ETA:",
+        r"^#+$",
+        r"^-+$",
+    ]
+    filter_regexes = [re.compile(p) for p in filter_patterns]
+
+    def _strip_ansi(text: str) -> str:
+        return re.sub(r"\x1b\[[0-9;]*m", "", text)
+
+    class FilteredLogStream:
+        def __init__(self, stream):
+            self._stream = stream
+            self._buffer = ""
+
+        def write(self, data):
+            if not filter_training_logs:
+                self._stream.write(data)
+                return len(data)
+            self._buffer += data
+            lines = self._buffer.splitlines(keepends=True)
+            if lines and not lines[-1].endswith(("\n", "\r")):
+                self._buffer = lines.pop()
+            else:
+                self._buffer = ""
+            for line in lines:
+                clean_line = _strip_ansi(line)
+                if any(regex.search(clean_line) for regex in filter_regexes):
+                    continue
+                self._stream.write(line)
+            return len(data)
+
+        def flush(self):
+            try:
+                if self._buffer:
+                    clean_line = _strip_ansi(self._buffer)
+                    if not any(regex.search(clean_line) for regex in filter_regexes):
+                        self._stream.write(self._buffer)
+                    self._buffer = ""
+                self._stream.flush()
+            except Exception:
+                pass
+
+        def isatty(self):
+            return getattr(self._stream, "isatty", lambda: False)()
 
     class TeeIO:
         def __init__(self, *streams):
@@ -274,8 +335,9 @@ def setup_run_logging(log_dir: str) -> str:
         def isatty(self):
             return any(getattr(stream, "isatty", lambda: False)() for stream in self._streams)
 
-    sys.stdout = TeeIO(stdout, log_file)
-    sys.stderr = TeeIO(stderr, log_file)
+    filtered_log_file = FilteredLogStream(log_file)
+    sys.stdout = TeeIO(stdout, filtered_log_file)
+    sys.stderr = TeeIO(stderr, filtered_log_file)
 
     def _excepthook(exc_type, exc, tb):
         print("[ERROR] Uncaught exception:", file=sys.stderr)
