@@ -5,8 +5,8 @@ from isaaclab_rl.rsl_rl import RslRlOnPolicyRunnerCfg, RslRlPpoActorCriticCfg, R
 @configclass
 class HeightmapActorCriticCfg(RslRlPpoActorCriticCfg):
     class_name: str = "HeightmapActorCritic"
-    # 高程图长度（扁平化长度），默认 32x32。
-    heightmap_size: int = 32 * 32
+    # 高程图长度（扁平化长度），默认 18x18。
+    heightmap_size: int = 18 * 18
     # CNN 输出的嵌入向量长度，最终进入 policy MLP。
     heightmap_output_size: int = 32
     # 卷积通道/核/步长配置。
@@ -20,19 +20,19 @@ class HeightmapActorCriticCfg(RslRlPpoActorCriticCfg):
 @configclass
 class DepthVisionActorCriticCfg(RslRlPpoActorCriticCfg):
     class_name: str = "DepthVisionActorCritic"
-    # 单帧深度图扁平长度（默认 36x64）；会在 runner 中自动与环境观测维度对齐。
-    depth_head_size: int = 36 * 64
-    depth_back_size: int = 36 * 64
+    # 单帧深度图扁平长度（默认 18x32）；会在 runner 中自动与环境观测维度对齐。
+    depth_head_size: int = 18 * 32
+    depth_back_size: int = 18 * 32
     # 深度图原始尺寸（H, W），用于恢复到 Conv2d 输入。
-    depth_image_shape: tuple[int, int] = (36, 64)
+    depth_image_shape: tuple[int, int] = (18, 32)
     # 统一使用：channels=[16,32,32], kernels=[5,3,3], strides=[2,2,1], embedding=64
     depth_output_size: int = 64
     depth_channels: list[int] = [16, 32, 32]
     depth_kernel_sizes: list[int] = [5, 3, 3]
     depth_strides: list[int] = [2, 2, 1]
     # 特权高度图（critic）使用同样的卷积参数
-    heightmap_size: int = 32 * 32
-    heightmap_image_shape: tuple[int, int] = (32, 32)
+    heightmap_size: int = 18 * 18
+    heightmap_image_shape: tuple[int, int] = (18, 18)
     heightmap_output_size: int = 64
     heightmap_channels: list[int] = [16, 32, 32]
     heightmap_kernel_sizes: list[int] = [5, 3, 3]
@@ -42,7 +42,7 @@ class DepthVisionActorCriticCfg(RslRlPpoActorCriticCfg):
 @configclass
 class G1RoughPPORunnerCfg(RslRlOnPolicyRunnerCfg):
     num_steps_per_env = 24
-    max_iterations = 30000 + 50
+    max_iterations = 30000 + 1
     save_interval = 2500
     experiment_name = "g1_rough"
     empirical_normalization = True

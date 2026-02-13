@@ -1,12 +1,20 @@
 variable HYDRA_FULL_ERROR=1
 
+push_override=""
+for arg in "$@"; do
+    if [ "$arg" = "--no_push" ]; then
+        push_override="events.push_robot=null"
+    fi
+done
+
 # # * play Flat
 
 # python scripts/rsl_rl/play.py \
 # --task=Tracking-Flat-G1-Wo-State-Estimation-v0 \
 # --num_envs=2 \
-# --load_run 2026-01-22_22-40-44_dance_pre \
+# --load_run 2026-02-09_22-13-44_depth \
 # --motion_type dance \
+# --depth_video \
 # # --checkpoint model_5000.pt
 
 
@@ -25,9 +33,11 @@ variable HYDRA_FULL_ERROR=1
 python scripts/rsl_rl/play.py \
 --task=Tracking-Play-G1-Wo-State-Estimation-v0 \
 --num_envs=2 \
---load_run 2026-02-07_00-17-48_depth_dance_dir_trun \
+--load_run 2026-02-11_15-30-45_depth_dance_rsm \
 --motion_type dance \
---motion_start 0 \
+--motion_start 100 \
 --motion_length 10000 \
+${push_override:+$push_override} \
+--depth_video \
+--video_length 6000 \
 # --checkpoint model_0.pt \
-# # --depth_video \

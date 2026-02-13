@@ -81,11 +81,56 @@ from whole_body_tracking.utils.depth_video_recorder import DepthVideoRecorderWra
 import whole_body_tracking.tasks.tracking.mdp as mdp
 
 
+def _apply_headless_debug_overrides(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, headless: bool) -> None:
+    """Disable heavy debug visualization when running headless."""
+    if not headless:
+        return
+
+    # Command debug markers
+    commands = getattr(env_cfg, "commands", None)
+    motion = getattr(commands, "motion", None) if commands is not None else None
+    if motion is not None:
+        motion.debug_vis = False
+        motion.show_robot_debug_vis = False
+
+    # Contact sensor debug markers
+    scene = getattr(env_cfg, "scene", None)
+    contact_forces = getattr(scene, "contact_forces", None) if scene is not None else None
+    if contact_forces is not None:
+        contact_forces.debug_vis = False
+
+    # Observation debug markers (heightmap / depth)
+    observations = getattr(env_cfg, "observations", None)
+    if observations is None:
+        return
+
+    heightmap = getattr(observations, "heightmap", None)
+    if heightmap is not None and getattr(heightmap, "terrain_heightmap", None) is not None:
+        params = heightmap.terrain_heightmap.params
+        if isinstance(params, dict):
+            params["debug_vis"] = False
+
+    depth_head = getattr(observations, "depth_head", None)
+    if depth_head is not None and getattr(depth_head, "depth_image", None) is not None:
+        params = depth_head.depth_image.params
+        if isinstance(params, dict):
+            params["debug_vis"] = False
+            params["debug_frame_vis"] = False
+
+    depth_back = getattr(observations, "depth_back", None)
+    if depth_back is not None and getattr(depth_back, "depth_image", None) is not None:
+        params = depth_back.depth_image.params
+        if isinstance(params, dict):
+            params["debug_vis"] = False
+            params["debug_frame_vis"] = False
+
+
 @hydra_task_config(args_cli.task, "rsl_rl_cfg_entry_point")
 def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agent_cfg: RslRlOnPolicyRunnerCfg): # type: ignore
     """Play with RSL-RL agent."""
     agent_cfg: RslRlOnPolicyRunnerCfg = cli_args.parse_rsl_rl_cfg(args_cli.task, args_cli)
     env_cfg.scene.num_envs = args_cli.num_envs if args_cli.num_envs is not None else env_cfg.scene.num_envs
+    _apply_headless_debug_overrides(env_cfg, getattr(args_cli, "headless", False))
 
     # specify directory for logging experiments
     if args_cli.log_path is not None:

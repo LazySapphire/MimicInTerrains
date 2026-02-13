@@ -19,11 +19,12 @@
 
 - **几何范围**：以机器人前向方向上距离 `C`（默认 1.0m）处的点为中心，采样边长 `L`（默认 1.5m）的正方形区域。
 - **方向对齐**：正方形边平行/垂直于机器人前向向量（仅使用 yaw，忽略 roll/pitch）。
-- **分辨率**：默认 `32 x 32`，输出为扁平化的 `1024` 维向量。
+- **分辨率**：默认 `18 x 18`，输出为扁平化的 `324` 维向量。
 - **高度查询路径**：复用 `MotionCommand._terrain_heights_at_xy()`，优先走 heightfield / 缓存，回退到 raycast。
 - **缓存精度**：地形高度缓存分辨率已提升到 `1cm`（更尖锐的地形变化）。
 - **高度语义**：当前输出为 `pelvis_z - ground_z` 的相对高度差图（pelvis 在地面上方时为正值，负值被截断为 0）。
 - **越界与失败回退**：若查询失败或越界，回退到环境原点高度。
+- **更新频率**：与控制周期一致（每个控制步计算一次，高频调用会复用缓存）。
 
 对应实现：
 - `source/whole_body_tracking/whole_body_tracking/tasks/tracking/mdp/observations.py`
@@ -37,7 +38,7 @@
   - 默认参数：
     - `forward_distance = 1.0`
     - `length = 1.5`
-    - `resolution = 32`
+    - `resolution = 18`
 
 运行时会将该组加入 policy 观测集合：
 - `source/whole_body_tracking/whole_body_tracking/utils/my_on_policy_runner.py`
@@ -111,6 +112,7 @@
 在启用 IsaacLab 窗口（GUI）时，可视化 env0 的高程图采样点：
 - **表现形式**：每个采样点用红色小球显示，形成与高程图一致的点云。
 - **触发条件**：仅在 `env.sim.has_gui()` 为 True 时更新（Headless 模式不会绘制）。
+- **运行时开关**：`scripts/rsl_rl/train.py` 与 `scripts/rsl_rl/play.py` 会在 `--headless` 时自动关闭 debug_vis，GUI 运行则保持开启。
 - **注意事项**：`visual_heightmap_mode` 为 `off/zero` 时不会执行高程图采样，因此无可视化输出。
 - **实现位置**：
   - `source/whole_body_tracking/whole_body_tracking/tasks/tracking/mdp/observations.py`

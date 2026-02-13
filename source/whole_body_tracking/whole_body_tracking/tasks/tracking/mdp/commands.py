@@ -148,6 +148,10 @@ class MotionCommand(CommandTerm):
             ray_start=self.cfg.terrain_height_ray_start,
             device=self.device,
         )
+        # 控制步计数与 heightmap 缓存（确保每个控制步只计算一次 heightmap）。
+        self._control_step_count = 0
+        self._heightmap_cache = None
+        self._heightmap_cache_step = -1
         self._body_masses = torch.zeros(self.num_envs, self.robot.num_bodies, device=self.device)
         self._body_mass_valid = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self._com_pos_xy = torch.zeros(self.num_envs, 2, device=self.device)
@@ -438,6 +442,9 @@ class MotionCommand(CommandTerm):
     def reset(self, env_ids: Sequence[int] | None = None) -> dict[str, float]:
         # 重置缓存，确保随机域下的质量数据不会串用。
         extras = super().reset(env_ids)
+        # 清理 heightmap 缓存，避免 reset 后复用旧数据。
+        self._heightmap_cache = None
+        self._heightmap_cache_step = -1
         if env_ids is None:
             env_ids = slice(None)
         self._body_mass_valid[env_ids] = False
@@ -754,6 +761,7 @@ class MotionCommand(CommandTerm):
 
     def _update_command(self):
         # 每步更新：刷新地面高度 -> 时间步递增 -> 可能重采样 -> 对齐相对位姿。
+        self._control_step_count += 1
         if self.cfg.adapt_ref_height:
             self._update_adapt_ref_height(self._all_env_ids)
         self._update_ground_heights()

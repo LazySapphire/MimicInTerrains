@@ -61,9 +61,9 @@
 
 - 挂载到 `torso_link`（或 head link）；
 - 输出 `distance_to_image_plane`；
-- 初始分辨率建议 `36x64`，后处理到 `18x32`；
+- 分辨率建议 `18x32`（raycast 直接输出）；
 - 深度范围建议 `0.3~2.5m`；
-- update_period 与控制周期对齐（`sim.dt`）。
+- update_period 与控制周期对齐（`sim.dt * decimation`）。
 
 ### B. 观测层（MDP）
 

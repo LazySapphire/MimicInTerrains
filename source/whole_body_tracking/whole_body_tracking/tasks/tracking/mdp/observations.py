@@ -356,6 +356,12 @@ def terrain_heightmap(
 ) -> torch.Tensor:
     """获取机器人前向方形区域内的地形信息. """
     command: MotionCommand = env.command_manager.get_term(command_name)
+    # 只在控制步更新 heightmap；同一控制步内重复调用直接复用缓存。
+    cache = getattr(command, "_heightmap_cache", None)
+    cache_step = getattr(command, "_heightmap_cache_step", None)
+    if cache is not None and cache_step is not None:
+        if cache_step == getattr(command, "_control_step_count", -1):
+            return cache
 
     anchor_pos_w = command.robot_anchor_pos_w
     anchor_quat_w = command.robot_anchor_quat_w
@@ -431,4 +437,7 @@ def terrain_heightmap(
         # Debug 可视化使用绝对高度，避免视觉错位。
         _debug_visualize_heightmap(env, points_xy_per_env, heights_per_env, debug_env_id, debug_radius)
 
+    # 缓存本控制步的 heightmap，避免重复计算。
+    command._heightmap_cache = heights_relative
+    command._heightmap_cache_step = getattr(command, "_control_step_count", -1)
     return heights_relative

@@ -45,11 +45,12 @@
 - FOV 与分辨率：
   - `fovx=89.51°`
   - `fovy=58.29°`
-  - `width=64, height=36`
+  - `width=32, height=18`
 - 输出：`distance_to_image_plane`
 - 距离范围：`[0.3, 2.5]`
 - clipping：`depth_clipping_behavior="max"`
-- 更新周期：与控制周期一致（`sim.dt`）
+- 更新周期：与控制周期一致（`sim.dt * decimation`）
+- debug 可视化：GUI 运行保持开启，`--headless` 时由训练/推理脚本自动关闭。
 
 **背部相机**
 - 挂载：`torso_link`
@@ -68,10 +69,10 @@
 1. 读取 `distance_to_image_plane`；
 2. 无效值处理与裁剪（对齐 `max` clipping 行为）；
 3. `depth_normalization`：按 `[0.3, 2.5]` 归一化到 `[0,1]`；
-4. flatten 输出（默认 `36x64=2304` 维）。
+4. flatten 输出（默认 `18x32=576` 维）。
 
 > 说明：为避免裁剪后再 resize 造成 4x raycast 开销，当前通过**调整相机内参**
-> 直接“看向”原图的中间下部 1/4 区域（等效裁剪），输出仍保持 `36x64`。
+> 直接“看向”原图的中间下部 1/4 区域（等效裁剪），输出仍保持 `18x32`。
 
 > 本次明确不保留历史帧（不做 stack / delay）。
 

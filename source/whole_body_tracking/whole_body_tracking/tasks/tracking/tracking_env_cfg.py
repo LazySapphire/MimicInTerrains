@@ -56,8 +56,8 @@ PROPOTION_TERRAIN_STAIR     = 0.125
 PROPOTION_TERRAIN_STAIR_INV = 0.125
 
 # 深度相机参数（原始分辨率 + 裁剪 ROI 但不增 ray 数）
-DEPTH_IMAGE_WIDTH = 64
-DEPTH_IMAGE_HEIGHT = 36
+DEPTH_IMAGE_WIDTH = 32
+DEPTH_IMAGE_HEIGHT = 18
 DEPTH_FOVX_DEG = 89.51
 DEPTH_FOVY_DEG = 58.29
 # ROI：原始图像中间下部 1/4（裁掉 top=1/2, left/right=1/4）
@@ -289,7 +289,7 @@ class MySceneCfg(InteractiveSceneCfg):
             crop_region=DEPTH_CROP_REGION,
         ),
         data_types=["distance_to_image_plane"],
-        # update_period 会在 TrackingEnvCfg.__post_init__ 中对齐到 sim.dt
+        # update_period 会在 TrackingEnvCfg.__post_init__ 中对齐到控制周期
         update_period=0.02,
         debug_vis=False,
         depth_clipping_behavior="max",
@@ -318,7 +318,7 @@ class MySceneCfg(InteractiveSceneCfg):
             crop_region=DEPTH_CROP_REGION,
         ),
         data_types=["distance_to_image_plane"],
-        # update_period 会在 TrackingEnvCfg.__post_init__ 中对齐到 sim.dt
+        # update_period 会在 TrackingEnvCfg.__post_init__ 中对齐到控制周期
         update_period=0.02,
         debug_vis=False,
         depth_clipping_behavior="max",
@@ -327,7 +327,11 @@ class MySceneCfg(InteractiveSceneCfg):
         max_distance=2.5,
     )
     contact_forces = ContactSensorCfg(
-        prim_path="{ENV_REGEX_NS}/Robot/.*", history_length=3, track_air_time=True, force_threshold=10.0, debug_vis=True
+        prim_path="{ENV_REGEX_NS}/Robot/.*",
+        history_length=3,
+        track_air_time=True,
+        force_threshold=10.0,
+        debug_vis=True,
     )
 
 
@@ -416,7 +420,7 @@ class ObservationsCfg:
                 "command_name": "motion",
                 "forward_distance": 0.0,  # 1.0,
                 "length": 1.0,
-                "resolution": 32,
+                "resolution": 18,
                 # Debug 可视化：在 GUI 模式下对 env0 的采样点画红色小球。
                 "debug_vis": True,
                 "debug_env_id": 0,
@@ -539,7 +543,7 @@ class EventCfg:
     push_robot = EventTerm(
         func=mdp.push_by_setting_velocity,
         mode="interval",
-        interval_range_s=(1.0, 3.0),
+        interval_range_s=(3.0, 10.0),
         params={"velocity_range": VELOCITY_RANGE},
     )
 
@@ -677,8 +681,8 @@ class TrackingEnvCfg(ManagerBasedRLEnvCfg):
         self.sim.render_interval = self.decimation
         self.sim.physics_material = self.scene.terrain.physics_material
         self.sim.physx.gpu_max_rigid_patch_count = 10 * 2**15
-        # 深度相机更新周期与控制周期对齐（控制频率=sim.dt）。
-        control_period = float(self.sim.dt)
+        # 深度相机更新周期与控制周期对齐（控制周期 = sim.dt * decimation）。
+        control_period = float(self.sim.dt * self.decimation)
         if getattr(self.scene, "depth_camera_head", None) is not None:
             self.scene.depth_camera_head.update_period = control_period  # type: ignore[union-attr]
         if getattr(self.scene, "depth_camera_back", None) is not None:
