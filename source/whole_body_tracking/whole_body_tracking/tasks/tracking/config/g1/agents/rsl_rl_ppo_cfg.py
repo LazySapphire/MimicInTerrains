@@ -8,7 +8,7 @@ class HeightmapActorCriticCfg(RslRlPpoActorCriticCfg):
     # 高程图长度（扁平化长度），默认 18x18。
     heightmap_size: int = 18 * 18
     # CNN 输出的嵌入向量长度，最终进入 policy MLP。
-    heightmap_output_size: int = 32
+    heightmap_output_size: int = 64
     # 卷积通道/核/步长配置。
     heightmap_channels: list[int] = [16, 16]
     heightmap_kernel_sizes: list[int] = [3, 3]
@@ -30,13 +30,8 @@ class DepthVisionActorCriticCfg(RslRlPpoActorCriticCfg):
     depth_channels: list[int] = [16, 32, 32]
     depth_kernel_sizes: list[int] = [5, 3, 3]
     depth_strides: list[int] = [2, 2, 1]
-    # 特权高度图（critic）使用同样的卷积参数
+    # critic 侧直接使用扁平化 heightmap（不做 CNN 编码）。
     heightmap_size: int = 18 * 18
-    heightmap_image_shape: tuple[int, int] = (18, 18)
-    heightmap_output_size: int = 64
-    heightmap_channels: list[int] = [16, 32, 32]
-    heightmap_kernel_sizes: list[int] = [5, 3, 3]
-    heightmap_strides: list[int] = [2, 2, 1]
 
 
 @configclass

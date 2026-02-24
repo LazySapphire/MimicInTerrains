@@ -143,7 +143,7 @@ def depth_image(
     resize_shape: tuple[int, int] | None = None,
     gaussian_blur_kernel_size: int = 1,
     gaussian_blur_sigma: float = 1.0,
-    depth_range: tuple[float, float] = (0.3, 2.5),
+    depth_range: tuple[float, float] = (0.3, 2.5), # [1.2, 2.0]`（头部）/ `[0.8, 1.6]`（背部）
     normalize: bool = True,
     flatten_output: bool = True,
     debug_vis: bool = False,
@@ -164,8 +164,8 @@ def depth_image(
 
     # 与 instinctlab depth_clipping_behavior='max' 对齐：无效值映射到 max。
     depth = torch.nan_to_num(depth, nan=depth_max, posinf=depth_max, neginf=depth_min)
-    # 近距离截止：将低于 depth_min 的值视为无效（映射到 max，后续可被模糊平滑）。
-    depth = torch.where(depth < depth_min, depth_max, depth)
+    # 近距离截止：将低于 depth_min 的值视为无效（映射到 min，避免过远误判）。
+    depth = torch.where(depth < depth_min, depth_min, depth)
     depth = torch.clamp(depth, min=depth_min, max=depth_max)
 
     # 1) crop_and_resize（默认不裁剪、不 resize）

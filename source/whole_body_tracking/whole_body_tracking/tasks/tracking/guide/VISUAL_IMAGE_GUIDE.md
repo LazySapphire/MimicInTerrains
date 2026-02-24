@@ -50,7 +50,7 @@
 
 ## 3. 策略侧卷积编码
 
-为高程图增加卷积编码器并输出 32 维向量，作为 policy 输入的一部分：
+为高程图增加卷积编码器并输出 64 维向量，作为 policy 输入的一部分：
 - `source/whole_body_tracking/whole_body_tracking/utils/heightmap_actor_critic.py`
   - `HeightmapActorCritic`：自定义策略网络
   - `HeightmapEncoder`：卷积编码器
@@ -58,11 +58,14 @@
     - `channels = [16, 16]`
     - `kernel_sizes = [3, 3]`
     - `strides = [1, 1]`
-    - `output_size = 32`
+    - `output_size = 64`
 
 **拼接策略**：
-- 高程图组先经 `HeightmapEncoder` 输出 32 维向量。
+- 高程图组先经 `HeightmapEncoder` 输出 64 维向量。
 - 再与其它 policy 观测组拼接，输入 Actor MLP。
+
+**critic 侧处理**：
+- 若 critic 也包含 `heightmap` 观测组，则直接使用扁平化 heightmap 输入（不做 CNN 编码）。
 
 **模式控制**：
 - 当 `visual_heightmap_mode="zero"` 时，policy 端启用 `heightmap_force_zero_embedding`：

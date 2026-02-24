@@ -127,7 +127,7 @@ class HeightmapActorCritic(nn.Module):
         log_std_min: float = -4.0,
         log_std_max: float = 1.0,
         heightmap_size: int = 0,
-        heightmap_output_size: int = 32,
+        heightmap_output_size: int = 64,
         heightmap_channels: Sequence[int] = (16, 16),
         heightmap_kernel_sizes: Sequence[int] = (3, 3),
         heightmap_strides: Sequence[int] = (1, 1),
@@ -184,6 +184,10 @@ class HeightmapActorCritic(nn.Module):
             raw_heightmap_dim = raw_actor_dims[self.heightmap_group_name]
             if int(heightmap_size) != int(raw_heightmap_dim):
                 raise ValueError("heightmap_size does not match heightmap observation dimension.")
+            if self.heightmap_group_name in obs_groups["critic"]:
+                raw_heightmap_dim_critic = int(obs[self.heightmap_group_name].shape[-1])
+                if int(raw_heightmap_dim_critic) != int(raw_heightmap_dim):
+                    raise ValueError("heightmap observation dimension mismatch between actor and critic groups.")
 
             self.heightmap_embedding = HeightmapEmbedding(
                 heightmap_size=heightmap_size,

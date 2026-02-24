@@ -135,11 +135,6 @@ class DepthVisionActorCritic(nn.Module):
         depth_kernel_sizes: Sequence[int] = (5, 3, 3),
         depth_strides: Sequence[int] = (2, 2, 1),
         heightmap_size: int = 0,
-        heightmap_image_shape: tuple[int, int] = (32, 32),
-        heightmap_output_size: int = 64,
-        heightmap_channels: Sequence[int] = (16, 32, 32),
-        heightmap_kernel_sizes: Sequence[int] = (5, 3, 3),
-        heightmap_strides: Sequence[int] = (2, 2, 1),
         **kwargs: dict[str, Any],
     ) -> None:
         if kwargs:
@@ -237,31 +232,14 @@ class DepthVisionActorCritic(nn.Module):
         if num_actor_obs <= 0:
             raise ValueError("Invalid depth configuration results in non-positive policy dimension.")
 
-        # Critic 侧的特权高度图编码器（与深度网络同结构参数）。
+        # Critic 侧直接使用扁平化 heightmap（不做 CNN 编码）。
         self.heightmap_group_name = "heightmap"
-        self.heightmap_embedding: DepthEmbedding | None = None
-        self._heightmap_enabled = False
         if heightmap_size > 0:
-            if self.heightmap_group_name not in raw_actor_dims:
-                # heightmap 仅用于 critic，因此不在 actor obs_groups 中也可以。
-                pass
             if self.heightmap_group_name not in obs_groups["critic"]:
                 raise ValueError("heightmap must be included in critic obs_groups when heightmap_size > 0.")
-            self.heightmap_embedding = DepthEmbedding(
-                depth_size=heightmap_size,
-                depth_image_shape=heightmap_image_shape,
-                output_size=heightmap_output_size,
-                channels=heightmap_channels,
-                kernel_sizes=heightmap_kernel_sizes,
-                strides=heightmap_strides,
-                activation=activation,
-            )
-            # critic 输入维度替换为 embedding 维度
             raw_heightmap_dim = int(obs[self.heightmap_group_name].shape[-1])
-            num_critic_obs = num_critic_obs - raw_heightmap_dim + int(heightmap_output_size)
-            if num_critic_obs <= 0:
-                raise ValueError("Invalid heightmap configuration results in non-positive critic dimension.")
-            self._heightmap_enabled = True
+            if int(heightmap_size) != int(raw_heightmap_dim):
+                raise ValueError("heightmap_size does not match heightmap observation dimension.")
 
         if self.state_dependent_std:
             self.actor = MLP(num_actor_obs, [2, num_actions], actor_hidden_dims, activation)
@@ -386,13 +364,7 @@ class DepthVisionActorCritic(nn.Module):
         return torch.cat(obs_list, dim=-1)
 
     def get_critic_obs(self, obs: TensorDict) -> torch.Tensor:
-        obs_list: list[torch.Tensor] = []
-        for obs_group in self.obs_groups["critic"]:
-            if obs_group == self.heightmap_group_name and self._heightmap_enabled:
-                assert self.heightmap_embedding is not None
-                obs_list.append(self.heightmap_embedding(obs[obs_group]))
-            else:
-                obs_list.append(obs[obs_group])
+        obs_list = [obs[obs_group] for obs_group in self.obs_groups["critic"]]
         return torch.cat(obs_list, dim=-1)
 
     def get_actions_log_prob(self, actions: torch.Tensor) -> torch.Tensor:

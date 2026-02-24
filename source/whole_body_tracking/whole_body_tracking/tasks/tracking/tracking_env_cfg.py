@@ -443,7 +443,7 @@ class ObservationsCfg:
             params={
                 "sensor_cfg": SceneEntityCfg("depth_camera_head"),
                 "data_type": "distance_to_image_plane",
-                "depth_range": (0.3, 2.5),
+                "depth_range": (1.2, 2.0),
                 "normalize": True,
                 "flatten_output": True,
                 "debug_vis": True,
@@ -468,7 +468,7 @@ class ObservationsCfg:
             params={
                 "sensor_cfg": SceneEntityCfg("depth_camera_back"),
                 "data_type": "distance_to_image_plane",
-                "depth_range": (0.3, 2.5),
+                "depth_range": (0.8, 1.6),
                 "normalize": True,
                 "flatten_output": True,
                 "debug_vis": True,

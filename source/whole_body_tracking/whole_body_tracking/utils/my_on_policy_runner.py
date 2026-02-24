@@ -189,15 +189,11 @@ def _configure_depth_vision_policy(env, train_cfg: dict) -> dict:
             raise ValueError("heightmap group not found in observations.")
         if "heightmap" not in critic_groups:
             critic_groups.append("heightmap")
-        # 同步 heightmap_size / heightmap_image_shape
+        # 同步 heightmap_size
         heightmap_size = int(obs["heightmap"].shape[-1])
         if "heightmap_size" in policy_cfg and int(policy_cfg["heightmap_size"]) not in (0, heightmap_size):
             raise ValueError("heightmap_size does not match heightmap observation dimension.")
         policy_cfg["heightmap_size"] = heightmap_size
-        # 若是正方形高度图，自动推断 image_shape
-        side = int(heightmap_size**0.5)
-        if side * side == heightmap_size:
-            policy_cfg["heightmap_image_shape"] = (side, side)
     elif heightmap_mode == "off":
         critic_groups = [g for g in critic_groups if g != "heightmap"]
     else:

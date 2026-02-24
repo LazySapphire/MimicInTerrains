@@ -47,7 +47,7 @@
   - `fovy=58.29°`
   - `width=32, height=18`
 - 输出：`distance_to_image_plane`
-- 距离范围：`[0.3, 2.5]`
+- 距离范围：`[1.2, 2.0]（头部）/ [0.8, 1.6]（背部）`
 - clipping：`depth_clipping_behavior="max"`
 - 更新周期：与控制周期一致（`sim.dt * decimation`）
 - debug 可视化：GUI 运行保持开启，`--headless` 时由训练/推理脚本自动关闭。
@@ -67,8 +67,11 @@
 `mdp.depth_image()` 的处理顺序为：
 
 1. 读取 `distance_to_image_plane`；
-2. 无效值处理与裁剪（对齐 `max` clipping 行为）；
-3. `depth_normalization`：按 `[0.3, 2.5]` 归一化到 `[0,1]`；
+2. 无效值处理与裁剪（对齐 `max` clipping 行为）：
+   - `nan/inf` 映射到 `depth_max`
+   - 小于 `depth_min` 的值映射到 `depth_min`
+   - clamp 到 `[depth_min, depth_max]`
+3. `depth_normalization`：按 `[1.2, 2.0]`（头部）/ `[0.8, 1.6]`（背部）归一化到 `[0,1]`；
 4. flatten 输出（默认 `18x32=576` 维）。
 
 > 说明：为避免裁剪后再 resize 造成 4x raycast 开销，当前通过**调整相机内参**
@@ -80,24 +83,25 @@
 
 ## 4. 策略网络改造
 
-新增 `DepthVisionActorCritic`（双深度编码器 + critic 高程图编码器）：
+新增 `DepthVisionActorCritic`（actor 双深度编码器 + critic 直接使用扁平 heightmap）：
 
 - 文件：`source/whole_body_tracking/whole_body_tracking/utils/depth_vision_actor_critic.py`
 - 核心：`DepthImageEncoder` + `DepthEmbedding`
-- 默认深度编码器参数（对齐 instinctlab Parkour 轻量风格）：
-  - `depth_channels=[4]`
-  - `depth_kernel_sizes=[3]`
-  - `depth_strides=[1]`
-  - `depth_output_size=128`
+- 默认深度编码器参数：
+  - `depth_channels=[16, 32, 32]`
+  - `depth_kernel_sizes=[5, 3, 3]`
+  - `depth_strides=[2, 2, 1]`
+  - `depth_output_size=64`
+- 头/背深度编码器独立（不共享权重）。
 
-critic 侧对 heightmap 使用同结构的卷积编码器，再拼接进入 critic MLP。
+critic 侧 heightmap **不做 CNN 编码**，直接使用扁平化输入拼接进入 critic MLP。
 
-卷积网络统一参数（深度/高度图一致）：
+深度卷积网络结构：
 
 - channels: `[16, 32, 32]`
 - kernels: `[5, 3, 3]`
 - strides: `[2, 2, 1]`
-- embedding: `64`
+- embedding: 深度 `64`
 - padding: Same（k=5→pad=2；k=3→pad=1）
 - 每层：`Conv -> Norm -> ReLU`
 
@@ -135,7 +139,9 @@ critic 侧对 heightmap 使用同结构的卷积编码器，再拼接进入 crit
 - 自动将 critic 配置为地形特权输入；
   - 保留/加入 `heightmap`
 - 自动对齐 `depth_head_size` / `depth_back_size` 与实际环境观测维度。
-- 自动对齐 `heightmap_size` / `heightmap_image_shape`。
+- 自动对齐 `heightmap_size`。
+  
+如需调整 critic 对 heightmap 的处理方式，请直接修改策略实现（当前为“扁平化直接输入”）。
 
 ---
 
