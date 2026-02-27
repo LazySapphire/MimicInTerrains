@@ -106,6 +106,22 @@ class Config:
         (32, 1.57),
     )
 
+    # 动作文件播放
+    motion_fps: float = 60.0
+    default_motion_path: Path | None = None
+    mj2lab = [
+        0, 6, 12,
+        1, 7, 13,
+        2, 8, 14,
+        3, 9    , 15, 22,
+        4, 10   , 16, 23,
+        5, 11   , 17, 24,
+                  18, 25,
+                  19, 26,
+                  20, 27,
+                  21, 28
+    ]
+
     # CLI 默认参数
     default_terrain: str = "floor"
     default_stair_base_z: float = 1e-3

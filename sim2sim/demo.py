@@ -21,6 +21,7 @@ import numpy as np
 
 from sim2sim.config import CONFIG, DepthCameraCfg, DotConfig
 from sim2sim.depth_viewer import DepthWindow, normalize_depth
+from sim2sim.motion import load_motion
 from sim2sim.terrains import build_model
 
 
@@ -176,6 +177,12 @@ def main() -> None:
         default=CONFIG.default_stair_samples_per_step,
         help="Heightfield resolution per step depth; higher looks closer to vertical.",
     )
+    parser.add_argument(
+        "--motion",
+        type=str,
+        default=None,
+        help="Optional motion npz file path; if missing, keep default pose.",
+    )
     args = parser.parse_args()
 
     cfg = CONFIG
@@ -227,14 +234,32 @@ def main() -> None:
     near_rgba = np.array(cfg.near_rgba, dtype=np.float32)
     far_rgba = np.array(cfg.far_rgba, dtype=np.float32)
 
+    # 动作数据：未指定或文件不存在时保持默认姿态。
+    motion = None
+    if args.motion:
+        motion_path = Path(args.motion)
+        if motion_path.is_file():
+            motion = load_motion(motion_path, fps=cfg.motion_fps)
+
     try:
         with mujoco_viewer.launch_passive(model, data) as viewer:
             step = 0
             start_time = time.time()
 
             while viewer.is_running():
-                data.qpos[:] = default_qpos
-                data.qvel[:] = 0.0
+                if motion is None:
+                    data.qpos[:] = default_qpos
+                    data.qvel[:] = 0.0
+                else:
+                    sim_time = step * model.opt.timestep
+                    frame_index = motion.frame_index(sim_time)
+                    motion.apply_to_mjdata(
+                        model=model,
+                        data=data,
+                        mj2lab=cfg.mj2lab,
+                        frame_index=frame_index,
+                        default_qpos=default_qpos,
+                    )
                 mujoco.mj_forward(model, data)
 
                 if step % 2 == 0:
