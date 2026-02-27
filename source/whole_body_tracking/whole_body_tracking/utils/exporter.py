@@ -35,25 +35,35 @@ def export_motion_policy_as_onnx(
     normalizer: object | None = None,
     filename="policy.onnx",
     verbose=False,
+    include_motion_data: bool = False,
 ):
     if not os.path.exists(path):
         os.makedirs(path, exist_ok=True)
-    policy_exporter = _OnnxMotionPolicyExporter(env, actor_critic, normalizer, verbose)
+    policy_exporter = _OnnxMotionPolicyExporter(env, actor_critic, normalizer, verbose, include_motion_data)
     policy_exporter.export(path, filename)
 
 
 class _OnnxMotionPolicyExporter(_OnnxPolicyExporter):
-    def __init__(self, env: ManagerBasedRLEnv, actor_critic, normalizer=None, verbose=False):
+    def __init__(self, env: ManagerBasedRLEnv, actor_critic, normalizer=None, verbose=False, include_motion_data=False):
         super().__init__(actor_critic, normalizer, verbose)
-        cmd: MotionCommand = env.command_manager.get_term("motion")
-
-        self.joint_pos = cmd.motion.joint_pos.to("cpu")
-        self.joint_vel = cmd.motion.joint_vel.to("cpu")
-        self.body_pos_w = cmd.motion.body_pos_w.to("cpu")
-        self.body_quat_w = cmd.motion.body_quat_w.to("cpu")
-        self.body_lin_vel_w = cmd.motion.body_lin_vel_w.to("cpu")
-        self.body_ang_vel_w = cmd.motion.body_ang_vel_w.to("cpu")
-        self.time_step_total = self.joint_pos.shape[0]
+        self.include_motion_data = include_motion_data
+        if include_motion_data:
+            cmd: MotionCommand = env.command_manager.get_term("motion")
+            self.joint_pos = cmd.motion.joint_pos.to("cpu")
+            self.joint_vel = cmd.motion.joint_vel.to("cpu")
+            self.body_pos_w = cmd.motion.body_pos_w.to("cpu")
+            self.body_quat_w = cmd.motion.body_quat_w.to("cpu")
+            self.body_lin_vel_w = cmd.motion.body_lin_vel_w.to("cpu")
+            self.body_ang_vel_w = cmd.motion.body_ang_vel_w.to("cpu")
+            self.time_step_total = self.joint_pos.shape[0]
+        else:
+            self.joint_pos = None
+            self.joint_vel = None
+            self.body_pos_w = None
+            self.body_quat_w = None
+            self.body_lin_vel_w = None
+            self.body_ang_vel_w = None
+            self.time_step_total = 1
         self._obs_dim = None
 
         # 若是带视觉编码的策略，则替换为包含编码器的导出 wrapper。
@@ -68,10 +78,15 @@ class _OnnxMotionPolicyExporter(_OnnxPolicyExporter):
             self.normalizer = torch.nn.Identity()
             self._obs_dim = self.actor.obs_dim
 
-    def forward(self, x, time_step):
+    def forward(self, x, time_step=None):
+        actions = self.actor(self.normalizer(x))
+        if not self.include_motion_data:
+            return actions
+        if time_step is None:
+            raise ValueError("time_step must be provided when include_motion_data is True.")
         time_step_clamped = torch.clamp(time_step.long().squeeze(-1), max=self.time_step_total - 1)
         return (
-            self.actor(self.normalizer(x)),
+            actions,
             self.joint_pos[time_step_clamped],
             self.joint_vel[time_step_clamped],
             self.body_pos_w[time_step_clamped],
@@ -88,15 +103,10 @@ class _OnnxMotionPolicyExporter(_OnnxPolicyExporter):
             obs_dim = self._obs_dim
         obs = torch.zeros(1, obs_dim)
         time_step = torch.zeros(1, 1)
-        torch.onnx.export(
-            self,
-            (obs, time_step),
-            os.path.join(path, filename),
-            export_params=True,
-            opset_version=11,
-            verbose=self.verbose,
-            input_names=["obs", "time_step"],
-            output_names=[
+        if self.include_motion_data:
+            inputs = (obs, time_step)
+            input_names = ["obs", "time_step"]
+            output_names = [
                 "actions",
                 "joint_pos",
                 "joint_vel",
@@ -104,7 +114,20 @@ class _OnnxMotionPolicyExporter(_OnnxPolicyExporter):
                 "body_quat_w",
                 "body_lin_vel_w",
                 "body_ang_vel_w",
-            ],
+            ]
+        else:
+            inputs = (obs,)
+            input_names = ["obs"]
+            output_names = ["actions"]
+        torch.onnx.export(
+            self,
+            inputs,
+            os.path.join(path, filename),
+            export_params=True,
+            opset_version=11,
+            verbose=self.verbose,
+            input_names=input_names,
+            output_names=output_names,
             dynamic_axes={},
         )
 

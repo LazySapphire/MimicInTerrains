@@ -34,6 +34,12 @@ parser.add_argument(
     default=None,
     help="Number of frames to play before looping (<= motion length).",
 )
+parser.add_argument(
+    "--export_motion_data",
+    action="store_true",
+    default=False,
+    help="Include motion data outputs in exported ONNX.",
+)
 # append RSL-RL cli arguments
 cli_args.add_rsl_rl_args(parser)
 # append AppLauncher cli args
@@ -254,6 +260,7 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         normalizer=ppo_runner.alg.policy.actor_obs_normalizer, # 版本更新。ppo_cfg里的empirical_normalization 就对应了 actor_obs_normalization
         path=export_model_dir,
         filename="policy.onnx",
+        include_motion_data=args_cli.export_motion_data,
     )
     attach_onnx_metadata(env.unwrapped, args_cli.wandb_path if args_cli.wandb_path else "none", export_model_dir)
     # reset environment
