@@ -28,6 +28,13 @@ parser.add_argument("--seed", type=int, default=None, help="Seed used for the en
 parser.add_argument("--max_iterations", type=int, default=None, help="RL Policy training iterations.")
 parser.add_argument("--registry_name", type=str, default=None, help="The name of the wand registry.")
 parser.add_argument("--motion_type", type=str, default="walk" )
+parser.add_argument(
+    "--vision_type",
+    type=str,
+    default="depth",
+    choices=["depth", "heightmap"],
+    help="Vision input for actor: 'depth' uses dual depth cameras, 'heightmap' uses privileged heightmap.",
+)
 
 # append RSL-RL cli arguments
 cli_args.add_rsl_rl_args(parser)
@@ -142,6 +149,21 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     env_cfg.seed = agent_cfg.seed
     env_cfg.sim.device = args_cli.device if args_cli.device is not None else env_cfg.sim.device
     _apply_headless_debug_overrides(env_cfg, getattr(args_cli, "headless", False))
+
+    # Override vision mode via CLI for clarity.
+    if getattr(args_cli, "vision_type", None) is not None:
+        if args_cli.vision_type == "depth":
+            # Actor uses depth; critic keeps heightmap privileged input.
+            env_cfg.visual_depth_mode = "on"  # type: ignore[assignment]
+            env_cfg.visual_heightmap_mode = "on"  # type: ignore[assignment]
+            agent_cfg.policy.class_name = "DepthVisionActorCritic"
+        elif args_cli.vision_type == "heightmap":
+            # Actor uses heightmap; depth cameras disabled.
+            env_cfg.visual_depth_mode = "off"  # type: ignore[assignment]
+            env_cfg.visual_heightmap_mode = "on"  # type: ignore[assignment]
+            agent_cfg.policy.class_name = "HeightmapActorCritic"
+        else:
+            raise ValueError(f"Invalid vision_type: {args_cli.vision_type}. Use 'depth' or 'heightmap'.")
 
 
     if args_cli.logger == 'wandb':

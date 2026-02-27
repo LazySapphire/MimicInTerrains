@@ -9,8 +9,11 @@ export PYTHONUNBUFFERED=1
 # --run_name Flat \
 # --num_envs 4096 \
 # --motion_type dance \
+# --vision_type heightmap \
 # --headless \
 # # --device cpu
+
+# ? # vision_type: [depth, heightmap]
 
 
 # # * Rough 复杂地形 直接训练
@@ -24,7 +27,6 @@ export PYTHONUNBUFFERED=1
 # # --depth_video \
 
 
-
 # * Rough 复杂地形 基于平地模型 继续训练
 python scripts/rsl_rl/train.py \
 --task=Tracking-Rough-G1-Wo-State-Estimation-v0 \
@@ -32,8 +34,8 @@ python scripts/rsl_rl/train.py \
 --run_name Rough \
 --resume True \
 --log_path g1_flat \
---load_run 2026-02-09_22-13-44_depth \
+--load_run 2026-02-28_00-24-19_heightmap --vision_type heightmap \
 --motion_type dance \
---checkpoint model_30000.pt \
+--checkpoint model_25000.pt \
 --num_envs 4096 \
 --headless 
