@@ -111,6 +111,75 @@ G1_AUX_MESH_AND_LINK_NAMES = {
     "right_rubber_hand": "right_rubber_hand",
 }
 
+ROUGH_TERRAINS_STAIRS_CFG = terrain_gen.TerrainGeneratorCfg(
+    size=(10.0, 10.0),  # 一块地形的长宽(m)
+    border_width=2.0, # 地形矩阵周围的边界(平地)的距离
+    num_rows=8,     # 地形块数量 N行 地形等级数量
+    num_cols=20,    # 地形块数量 N列 地形在全体地形中的占比总数基数
+    horizontal_scale=0.1,
+    vertical_scale=0.005,
+    slope_threshold=0.75,
+    difficulty_range=(0.0, 1.0),
+    use_cache=False,
+    curriculum=True,
+    sub_terrains={
+        # 平地
+        "flat": terrain_gen.MeshPlaneTerrainCfg(proportion=0.2),
+
+        # 凸台楼梯
+        "pyramid_stairs": terrain_gen.MeshPyramidStairsTerrainCfg(proportion=0.05,
+            step_height_range=(0.05, 0.15), step_width=0.45 , platform_width=1.5, border_width=1.0, holes=False,
+        ),
+        "pyramid_stairs": terrain_gen.MeshPyramidStairsTerrainCfg(proportion=0.05,
+            step_height_range=(0.05, 0.15), step_width=0.4 , platform_width=1.5, border_width=1.0, holes=False,
+        ),
+        "pyramid_stairs": terrain_gen.MeshPyramidStairsTerrainCfg(proportion=0.05,
+            step_height_range=(0.05, 0.15), step_width=0.366 , platform_width=1.5, border_width=1.0, holes=False,
+        ),
+        "pyramid_stairs": terrain_gen.MeshPyramidStairsTerrainCfg(proportion=0.05,
+            step_height_range=(0.05, 0.15), step_width=0.333 , platform_width=1.5, border_width=1.0, holes=False,
+        ),
+        "pyramid_stairs": terrain_gen.MeshPyramidStairsTerrainCfg(proportion=0.05,
+            step_height_range=(0.05, 0.15), step_width=0.3 , platform_width=1.5, border_width=1.0, holes=False,
+        ),
+        "pyramid_stairs": terrain_gen.MeshPyramidStairsTerrainCfg(proportion=0.05,
+            step_height_range=(0.05, 0.15), step_width=0.266 , platform_width=1.5, border_width=1.0, holes=False,
+        ),
+        "pyramid_stairs": terrain_gen.MeshPyramidStairsTerrainCfg(proportion=0.05,
+            step_height_range=(0.05, 0.15), step_width=0.233 , platform_width=1.5, border_width=1.0, holes=False,
+        ),
+        "pyramid_stairs": terrain_gen.MeshPyramidStairsTerrainCfg(proportion=0.05,
+            step_height_range=(0.05, 0.15), step_width=0.2 , platform_width=1.5, border_width=1.0, holes=False,
+        ),
+
+        # 下凹楼梯
+        "pyramid_stairs_inv": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(proportion=0.05,
+            step_height_range=(0.05, 0.15), step_width=0.45, platform_width=1.5, border_width=1.0, holes=False,
+        ),
+        "pyramid_stairs_inv": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(proportion=0.05,
+            step_height_range=(0.05, 0.15), step_width=0.4, platform_width=1.5, border_width=1.0, holes=False,
+        ),
+        "pyramid_stairs_inv": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(proportion=0.05,
+            step_height_range=(0.05, 0.15), step_width=0.366, platform_width=1.5, border_width=1.0, holes=False,
+        ),
+        "pyramid_stairs_inv": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(proportion=0.05,
+            step_height_range=(0.05, 0.15), step_width=0.333, platform_width=1.5, border_width=1.0, holes=False,
+        ),
+        "pyramid_stairs_inv": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(proportion=0.05,
+            step_height_range=(0.05, 0.15), step_width=0.3, platform_width=1.5, border_width=1.0, holes=False,
+        ),
+        "pyramid_stairs_inv": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(proportion=0.05,
+            step_height_range=(0.05, 0.15), step_width=0.266, platform_width=1.5, border_width=1.0, holes=False,
+        ),
+        "pyramid_stairs_inv": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(proportion=0.05,
+            step_height_range=(0.05, 0.15), step_width=0.233, platform_width=1.5, border_width=1.0, holes=False,
+        ),
+        "pyramid_stairs_inv": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(proportion=0.05,
+            step_height_range=(0.05, 0.15), step_width=0.2, platform_width=1.5, border_width=1.0, holes=False,
+        ),
+    },
+)
+
 ROUGH_TERRAINS_CFG = terrain_gen.TerrainGeneratorCfg(
     size=(10.0, 10.0),  # 一块地形的长宽(m)
     border_width=5.0, # 地形矩阵周围的边界(平地)的距离
@@ -233,8 +302,8 @@ class MySceneCfg(InteractiveSceneCfg):
         prim_path="/World/ground",
         terrain_type="generator",  # "plane", "generator"
         class_type=BalancedTerrainImporter,
-        terrain_generator=ROUGH_TERRAINS_CFG,  # None, ROUGH_TERRAINS_CFG
-        max_init_terrain_level=ROUGH_TERRAINS_CFG.num_rows - 1,
+        terrain_generator=ROUGH_TERRAINS_STAIRS_CFG,  # None, ROUGH_TERRAINS_CFG, ROUGH_TERRAINS_STAIRS_CFG
+        max_init_terrain_level=ROUGH_TERRAINS_STAIRS_CFG.num_rows - 1,
         collision_group=-1,
         physics_material=sim_utils.RigidBodyMaterialCfg(
             friction_combine_mode="multiply",
