@@ -12,25 +12,27 @@ class NaNGuardConfig:
     """Configuration for NaN/Inf guarding and reset behavior."""
 
     max_nan_resets_total: int = 20
-    max_nan_resets_per_window: int = 5
+    max_nan_resets_per_window: int = 10
     window_steps: int = 1000
     log_every: int = 1
     raise_on_excess: bool = True
     reset_on_nan: bool = True
     zero_actions_on_nan: bool = True
     log_first_event: bool = True
+    log_max_nonfinite_positions: int = 20
 
     @classmethod
     def from_env(cls) -> "NaNGuardConfig":
         return cls(
             max_nan_resets_total=int(os.getenv("WBT_NAN_MAX_TOTAL", "20")),
-            max_nan_resets_per_window=int(os.getenv("WBT_NAN_MAX_WINDOW", "5")),
+            max_nan_resets_per_window=int(os.getenv("WBT_NAN_MAX_WINDOW", "10")),
             window_steps=int(os.getenv("WBT_NAN_WINDOW_STEPS", "1000")),
             log_every=int(os.getenv("WBT_NAN_LOG_EVERY", "1")),
             raise_on_excess=os.getenv("WBT_NAN_RAISE", "1") not in ("0", "false", "False"),
             reset_on_nan=os.getenv("WBT_NAN_RESET", "1") not in ("0", "false", "False"),
             zero_actions_on_nan=os.getenv("WBT_NAN_ZERO_ACTION", "1") not in ("0", "false", "False"),
             log_first_event=os.getenv("WBT_NAN_LOG_FIRST", "1") not in ("0", "false", "False"),
+            log_max_nonfinite_positions=int(os.getenv("WBT_NAN_LOG_POS_MAX", "20")),
         )
 
 
@@ -50,6 +52,7 @@ class NaNSafeVecEnvWrapper:
         self._step_count = 0
         self._nan_events_total = 0
         self._nan_events_window = 0
+        self._nan_input_events_total = 0
         self._window_start_step = 0
         self._nan_reported = False
         self._nan_log_path = None
@@ -78,13 +81,19 @@ class NaNSafeVecEnvWrapper:
 
         obs_nan_mask = self._nonfinite_mask(obs)
         reward_nan_mask = self._nonfinite_mask(rewards)
-        nan_mask = self._merge_masks(action_nan_mask, obs_nan_mask, reward_nan_mask)
+        input_nan_mask = self._merge_masks(obs_nan_mask, reward_nan_mask)
 
-        if nan_mask is not None and nan_mask.any():
-            self._register_nan_event(nan_mask, "step")
-            self._log_first_nan_event("step", nan_mask, actions=actions, obs=obs, rewards=rewards)
+        if input_nan_mask is not None and input_nan_mask.any():
+            self._register_input_nan_event(input_nan_mask, "inputs")
+            self._log_first_nan_event("inputs", input_nan_mask, actions=actions, obs=obs, rewards=rewards)
+            # sanitize inputs and continue
+            obs = self._nan_to_num_obs(obs)
+            if torch.is_tensor(rewards):
+                rewards = torch.nan_to_num(rewards, nan=0.0, posinf=0.0, neginf=0.0)
+
+        if action_nan_mask is not None and action_nan_mask.any():
             if self.cfg.reset_on_nan:
-                env_ids = nan_mask.nonzero(as_tuple=False).squeeze(-1)
+                env_ids = action_nan_mask.nonzero(as_tuple=False).squeeze(-1)
                 obs = self._reset_envs_and_patch_obs(obs, env_ids)
             # ensure observations are finite before returning
             obs = self._nan_to_num_obs(obs)
@@ -92,12 +101,12 @@ class NaNSafeVecEnvWrapper:
             # mark as done and zero reward to avoid corrupting returns
             if torch.is_tensor(dones):
                 dones = dones.clone()
-                dones[nan_mask] = True
+                dones[action_nan_mask] = True
             if torch.is_tensor(rewards):
                 rewards = rewards.clone()
-                rewards[nan_mask] = 0.0
+                rewards[action_nan_mask] = 0.0
 
-            infos = self._attach_nan_info(infos, nan_mask)
+            infos = self._attach_nan_info(infos, action_nan_mask)
 
         return obs, rewards, dones, infos
 
@@ -137,6 +146,16 @@ class NaNSafeVecEnvWrapper:
                     f"NaN/Inf events exceeded window limit ({self._nan_events_window}/"
                     f"{self.cfg.max_nan_resets_per_window}) within {self.cfg.window_steps} steps."
                 )
+
+    def _register_input_nan_event(self, nan_mask: torch.Tensor, where: str) -> None:
+        self._nan_input_events_total += int(nan_mask.sum().item())
+        if self.cfg.log_every > 0 and (self._nan_input_events_total % self.cfg.log_every == 0):
+            env_ids = nan_mask.nonzero(as_tuple=False).squeeze(-1)
+            print(
+                f"[WARN] Non-finite {where} detected; zeroed and continued. "
+                f"step={self._step_count} count={int(nan_mask.sum().item())} "
+                f"total={self._nan_input_events_total} env_ids={env_ids.tolist()}"
+            )
 
     def _log_first_nan_event(
         self,
@@ -192,15 +211,18 @@ class NaNSafeVecEnvWrapper:
         if not torch.is_tensor(tensor):
             return lines + [f"[NaN] {name}: non-tensor"]
         data = tensor
+        env_id_list: list[int] | None = None
         if tensor.dim() >= 1 and tensor.shape[0] >= int(env_ids.max().item()) + 1:
             idx = env_ids.to(tensor.device)
             data = tensor[idx]
+            env_id_list = [int(i) for i in idx.tolist()]
         finite = torch.isfinite(data)
         finite_count = int(finite.sum().item())
         total = int(data.numel())
         shape = tuple(data.shape)
         if finite_count == 0:
             lines.append(f"[NaN] {name}: shape={shape} finite=0/{total} all_nonfinite=True")
+            lines.extend(self._summarize_nonfinite_positions(name, data, env_id_list))
             return lines
         finite_vals = data[finite].float()
         v_min = float(finite_vals.min().item())
@@ -211,7 +233,60 @@ class NaNSafeVecEnvWrapper:
             f"[NaN] {name}: shape={shape} finite={finite_count}/{total} "
             f"min={v_min:.6g} max={v_max:.6g} mean={v_mean:.6g} std={v_std:.6g}"
         )
+        if finite_count != total:
+            lines.extend(self._summarize_nonfinite_positions(name, data, env_id_list))
         return lines
+
+    def _summarize_nonfinite_positions(
+        self,
+        name: str,
+        data: torch.Tensor,
+        env_id_list: list[int] | None,
+    ) -> list[str]:
+        max_items = int(self.cfg.log_max_nonfinite_positions)
+        if max_items <= 0:
+            return []
+        if not torch.is_tensor(data):
+            return []
+        nonfinite = ~torch.isfinite(data)
+        if not torch.any(nonfinite):
+            return []
+        if data.dim() == 0:
+            return [f"[NaN] {name}: nonfinite_idx=[scalar]"]
+        if env_id_list is None or data.shape[0] != len(env_id_list):
+            return [self._format_nonfinite_positions(name, nonfinite, None, max_items)]
+        lines: list[str] = []
+        for i, env_id in enumerate(env_id_list):
+            nf = nonfinite[i]
+            if not torch.any(nf):
+                continue
+            lines.append(self._format_nonfinite_positions(name, nf, env_id, max_items))
+        return lines
+
+    def _format_nonfinite_positions(
+        self,
+        name: str,
+        nonfinite_mask: torch.Tensor,
+        env_id: int | None,
+        max_items: int,
+    ) -> str:
+        positions = torch.nonzero(nonfinite_mask, as_tuple=False)
+        total = int(nonfinite_mask.sum().item())
+        if positions.numel() == 0:
+            return f"[NaN] {name}: nonfinite_idx=[]"
+        if positions.shape[1] == 1:
+            idx_list = [int(v) for v in positions[:max_items, 0].tolist()]
+            pos_repr = f"{idx_list}"
+        else:
+            idx_list = [tuple(int(v) for v in row.tolist()) for row in positions[:max_items]]
+            pos_repr = "[" + ", ".join(str(v) for v in idx_list) + "]"
+        remaining = total - len(idx_list)
+        if remaining > 0:
+            pos_repr = f"{pos_repr}, +{remaining} more"
+        prefix = f"[NaN] {name}:"
+        if env_id is not None:
+            prefix = f"[NaN] {name}: env_id={env_id}"
+        return f"{prefix} nonfinite_idx={pos_repr}"
 
     def _reset_envs_and_patch_obs(self, obs, env_ids: torch.Tensor):
         if env_ids.numel() == 0:

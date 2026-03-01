@@ -432,6 +432,9 @@ def terrain_heightmap(
     heights_relative = pelvis_z.view(env.num_envs, 1) - heights_per_env
     # 极少数情况下可能出现负值，统一截断为 0。
     heights_relative = torch.clamp(heights_relative, min=0.0)
+    # 额外兜底：将 NaN/Inf 统一置零，避免进入 critic。
+    if not torch.isfinite(heights_relative).all():
+        heights_relative = torch.nan_to_num(heights_relative, nan=0.0, posinf=0.0, neginf=0.0)
 
     if debug_vis and env.sim.has_gui():
         # Debug 可视化使用绝对高度，避免视觉错位。
