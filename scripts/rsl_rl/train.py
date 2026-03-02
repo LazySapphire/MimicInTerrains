@@ -277,6 +277,11 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
 
     # wrap around environment for rsl-rl
     env = RslRlVecEnvWrapper(env)   #*# type: ignore
+    # expose num_steps_per_env for curriculum scheduling
+    try:
+        env.unwrapped.num_steps_per_env = agent_cfg.num_steps_per_env  # type: ignore[attr-defined]
+    except Exception:
+        pass
     # Guard against NaN/Inf in actions/observations/rewards. Configurable via env vars.
     nan_guard_cfg = NaNGuardConfig.from_env()
     if nan_guard_cfg.reset_on_nan or nan_guard_cfg.raise_on_excess:

@@ -10,15 +10,16 @@ Training and inference wrap the VecEnv with a NaN guard:
 
 Behavior summary:
 - If actions contain NaN/Inf: log the event, optionally zero the actions, and reset those envs.
-- If observations or rewards contain NaN/Inf: log a warning, zero them via `nan_to_num`, and continue running.
-- If NaN action events exceed thresholds: raise an error to surface the root cause.
+- If non-visual observations or rewards contain NaN/Inf: log the event and reset those envs.
+- If visual-only observations (depth/heightmap) contain NaN/Inf: log a warning, zero them via `nan_to_num`, and continue running.
+- If NaN action/input events exceed thresholds: raise an error to surface the root cause.
 
 Config via environment variables (see `NaNGuardConfig.from_env()` for defaults):
 - `WBT_NAN_RAISE`: raise on excess NaN events
 - `WBT_NAN_RESET`: reset env on NaN/Inf
 - `WBT_NAN_ZERO_ACTION`: zero actions when NaN/Inf appears
 - `WBT_NAN_MAX_TOTAL`: max total NaN events
-- `WBT_NAN_MAX_WINDOW`: max NaN action events per window
+- `WBT_NAN_MAX_WINDOW`: max NaN reset events per window
 - `WBT_NAN_WINDOW_STEPS`: window length in steps
 - `WBT_NAN_LOG_EVERY`: logging frequency
 - `WBT_NAN_LOG_POS_MAX`: max number of non-finite indices to log per tensor
@@ -49,9 +50,9 @@ References:
 - `source/whole_body_tracking/whole_body_tracking/tasks/tracking/guide/TERRAIN_GUIDE.md`
 
 ## 5. Summary
-- Action NaN/Inf triggers per-env reset (enabled by default).
-- Repeated action NaN/Inf within thresholds will terminate training to expose the root cause.
-- Observation/reward NaN/Inf are zeroed and training continues.
+- Action NaN/Inf and non-visual input NaN/Inf trigger per-env reset (enabled by default).
+- Repeated NaN/Inf within thresholds will terminate training to expose the root cause.
+- Visual-only input NaN/Inf are zeroed and training continues.
 - Depth and terrain inputs are sanitized before reaching the policy/critic.
 
 ## 6. Debugging Checklist

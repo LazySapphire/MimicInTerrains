@@ -280,6 +280,7 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     # load previously trained model
     ppo_runner = OnPolicyRunner(env, agent_cfg.to_dict(), log_dir=None, device=agent_cfg.device)
     ppo_runner.load(resume_path)
+    _warn_policy_nonfinite(ppo_runner.alg.policy)
 
     # obtain the trained policy for inference
     policy = ppo_runner.get_inference_policy(device=env.unwrapped.device)
@@ -297,15 +298,30 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         include_motion_data=args_cli.export_motion_data,
     )
     attach_onnx_metadata(env.unwrapped, args_cli.wandb_path if args_cli.wandb_path else "none", export_model_dir)
-    # reset environment
-    obs = env.get_observations()
+    # reset environment (avoid stale observations)
+    reset_out = env.reset()
+    obs = reset_out[0] if isinstance(reset_out, tuple) else reset_out
     timestep = 0
+    warned_nonfinite = False
+    warned_action_nonfinite = False
     # simulate environment
     while simulation_app.is_running():
         # run everything in inference mode
         with torch.inference_mode():
+            if not warned_nonfinite:
+                nonfinite = _nonfinite_obs_mask(obs)
+                if nonfinite is not None and nonfinite.any():
+                    print("[WARN] Non-finite observations detected before policy inference. Sanitizing to zeros.")
+                    obs = _nan_to_num_obs(obs)
+                    warned_nonfinite = True
             # agent stepping
             actions = policy(obs)
+            if not warned_action_nonfinite:
+                nonfinite_actions = _nonfinite_obs_mask(actions)
+                if nonfinite_actions is not None and nonfinite_actions.any():
+                    print("[WARN] Non-finite actions detected from policy. Dumping diagnostics.")
+                    _log_nonfinite_action_debug(ppo_runner.alg.policy, obs)
+                    warned_action_nonfinite = True
             # env stepping
             obs, _, _, _ = env.step(actions)
         if args_cli.video:
@@ -316,6 +332,139 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
 
     # close the simulator
     env.close()
+
+
+def _nan_to_num_obs(obs):
+    if torch.is_tensor(obs):
+        return torch.nan_to_num(obs, nan=0.0, posinf=0.0, neginf=0.0)
+    if isinstance(obs, dict) or hasattr(obs, "items"):
+        for key, value in obs.items():
+            if torch.is_tensor(value):
+                obs[key] = torch.nan_to_num(value, nan=0.0, posinf=0.0, neginf=0.0)
+        return obs
+    return obs
+
+
+def _nonfinite_obs_mask(obs):
+    if torch.is_tensor(obs):
+        if obs.numel() == 0:
+            return None
+        if obs.dim() == 0:
+            return ~torch.isfinite(obs).unsqueeze(0)
+        if obs.dim() == 1:
+            return ~torch.isfinite(obs)
+        flat = obs.view(obs.shape[0], -1)
+        return ~torch.isfinite(flat).all(dim=1)
+    if isinstance(obs, dict) or hasattr(obs, "items"):
+        mask = None
+        for _, value in obs.items():
+            if not torch.is_tensor(value):
+                continue
+            value_mask = _nonfinite_obs_mask(value)
+            if value_mask is None:
+                continue
+            mask = value_mask if mask is None else (mask | value_mask)
+        return mask
+    return None
+
+
+def _warn_policy_nonfinite(policy) -> None:
+    nonfinite_params = []
+    for name, param in policy.named_parameters():
+        if torch.is_tensor(param) and param.numel() > 0 and not torch.isfinite(param).all():
+            nonfinite_params.append(name)
+    nonfinite_buffers = []
+    for name, buf in policy.named_buffers():
+        if torch.is_tensor(buf) and buf.numel() > 0 and not torch.isfinite(buf).all():
+            nonfinite_buffers.append(name)
+    if nonfinite_params:
+        print(f"[WARN] Policy parameters contain non-finite values: {nonfinite_params}")
+    if nonfinite_buffers:
+        print(f"[WARN] Policy buffers contain non-finite values: {nonfinite_buffers}")
+
+
+def _log_nonfinite_action_debug(policy, obs) -> None:
+    _summarize_obs("obs", obs)
+    if not hasattr(policy, "get_actor_obs"):
+        print("[WARN] Policy does not expose get_actor_obs; skipping actor obs diagnostics.")
+        return
+    device = _get_policy_device(policy)
+    obs_device = _to_device_obs(obs, device)
+    actor_obs = policy.get_actor_obs(obs_device)
+    _summarize_tensor("actor_obs", actor_obs)
+    if hasattr(policy, "actor_obs_normalizer"):
+        try:
+            norm_obs = policy.actor_obs_normalizer(actor_obs)
+            _summarize_tensor("actor_obs_normalized", norm_obs)
+        except Exception as exc:
+            print(f"[WARN] Failed to normalize actor obs for debug: {exc}")
+
+
+def _get_policy_device(policy) -> torch.device:
+    try:
+        return next(policy.parameters()).device
+    except StopIteration:
+        return torch.device("cpu")
+
+
+def _to_device_obs(obs, device: torch.device):
+    if torch.is_tensor(obs):
+        return obs.to(device)
+    if isinstance(obs, dict) or hasattr(obs, "items"):
+        moved = {}
+        for key, value in obs.items():
+            moved[key] = value.to(device) if torch.is_tensor(value) else value
+        return moved
+    return obs
+
+
+def _summarize_obs(name: str, obs) -> None:
+    if torch.is_tensor(obs):
+        _summarize_tensor(name, obs)
+        return
+    if isinstance(obs, dict) or hasattr(obs, "items"):
+        for key, value in obs.items():
+            _summarize_tensor(f"{name}.{key}", value)
+        return
+    print(f"[WARN] {name} is not tensor/dict.")
+
+
+def _summarize_tensor(name: str, tensor) -> None:
+    if not torch.is_tensor(tensor):
+        return
+    if tensor.numel() == 0:
+        print(f"[DEBUG] {name}: empty tensor")
+        return
+    finite = torch.isfinite(tensor)
+    finite_count = int(finite.sum().item())
+    total = int(tensor.numel())
+    shape = tuple(tensor.shape)
+    if finite_count == 0:
+        print(f"[DEBUG] {name}: shape={shape} finite=0/{total} all_nonfinite=True")
+    else:
+        finite_vals = tensor[finite].float()
+        v_min = float(finite_vals.min().item())
+        v_max = float(finite_vals.max().item())
+        v_mean = float(finite_vals.mean().item())
+        v_std = float(finite_vals.std().item()) if finite_vals.numel() > 1 else 0.0
+        print(
+            f"[DEBUG] {name}: shape={shape} finite={finite_count}/{total} "
+            f"min={v_min:.6g} max={v_max:.6g} mean={v_mean:.6g} std={v_std:.6g}"
+        )
+    if finite_count != total:
+        positions = torch.nonzero(~finite, as_tuple=False)
+        max_items = 10
+        if positions.numel() > 0:
+            if positions.shape[1] == 1:
+                idx_list = [int(v) for v in positions[:max_items, 0].tolist()]
+                pos_repr = f"{idx_list}"
+            else:
+                idx_list = [tuple(int(v) for v in row.tolist()) for row in positions[:max_items]]
+                pos_repr = "[" + ", ".join(str(v) for v in idx_list) + "]"
+            remaining = int(positions.shape[0] - len(idx_list))
+            if remaining > 0:
+                pos_repr = f"{pos_repr}, +{remaining} more"
+            print(f"[DEBUG] {name}: nonfinite_idx={pos_repr}")
 
 
 if __name__ == "__main__":

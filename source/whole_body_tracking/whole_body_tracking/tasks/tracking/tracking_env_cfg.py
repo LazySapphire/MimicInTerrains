@@ -6,6 +6,7 @@ import math
 import isaaclab.sim as sim_utils
 from isaaclab.assets import ArticulationCfg, AssetBaseCfg
 from isaaclab.envs import ManagerBasedRLEnvCfg
+from isaaclab.managers import CurriculumTermCfg as CurrTerm
 from isaaclab.managers import EventTermCfg as EventTerm
 from isaaclab.managers import ObservationGroupCfg as ObsGroup
 from isaaclab.managers import ObservationTermCfg as ObsTerm
@@ -127,54 +128,54 @@ ROUGH_TERRAINS_STAIRS_CFG = terrain_gen.TerrainGeneratorCfg(
         "flat": terrain_gen.MeshPlaneTerrainCfg(proportion=0.2),
 
         # 凸台楼梯
-        "pyramid_stairs": terrain_gen.MeshPyramidStairsTerrainCfg(proportion=0.05,
+        "pyramid_stairs_1": terrain_gen.MeshPyramidStairsTerrainCfg(proportion=0.05,
             step_height_range=(0.05, 0.15), step_width=0.45 , platform_width=1.5, border_width=1.0, holes=False,
         ),
-        "pyramid_stairs": terrain_gen.MeshPyramidStairsTerrainCfg(proportion=0.05,
+        "pyramid_stairs_2": terrain_gen.MeshPyramidStairsTerrainCfg(proportion=0.05,
             step_height_range=(0.05, 0.15), step_width=0.4 , platform_width=1.5, border_width=1.0, holes=False,
         ),
-        "pyramid_stairs": terrain_gen.MeshPyramidStairsTerrainCfg(proportion=0.05,
+        "pyramid_stairs_3": terrain_gen.MeshPyramidStairsTerrainCfg(proportion=0.05,
             step_height_range=(0.05, 0.15), step_width=0.366 , platform_width=1.5, border_width=1.0, holes=False,
         ),
-        "pyramid_stairs": terrain_gen.MeshPyramidStairsTerrainCfg(proportion=0.05,
+        "pyramid_stairs_4": terrain_gen.MeshPyramidStairsTerrainCfg(proportion=0.05,
             step_height_range=(0.05, 0.15), step_width=0.333 , platform_width=1.5, border_width=1.0, holes=False,
         ),
-        "pyramid_stairs": terrain_gen.MeshPyramidStairsTerrainCfg(proportion=0.05,
+        "pyramid_stairs_5": terrain_gen.MeshPyramidStairsTerrainCfg(proportion=0.05,
             step_height_range=(0.05, 0.15), step_width=0.3 , platform_width=1.5, border_width=1.0, holes=False,
         ),
-        "pyramid_stairs": terrain_gen.MeshPyramidStairsTerrainCfg(proportion=0.05,
+        "pyramid_stairs_6": terrain_gen.MeshPyramidStairsTerrainCfg(proportion=0.05,
             step_height_range=(0.05, 0.15), step_width=0.266 , platform_width=1.5, border_width=1.0, holes=False,
         ),
-        "pyramid_stairs": terrain_gen.MeshPyramidStairsTerrainCfg(proportion=0.05,
+        "pyramid_stairs_7": terrain_gen.MeshPyramidStairsTerrainCfg(proportion=0.05,
             step_height_range=(0.05, 0.15), step_width=0.233 , platform_width=1.5, border_width=1.0, holes=False,
         ),
-        "pyramid_stairs": terrain_gen.MeshPyramidStairsTerrainCfg(proportion=0.05,
+        "pyramid_stairs_8": terrain_gen.MeshPyramidStairsTerrainCfg(proportion=0.05,
             step_height_range=(0.05, 0.15), step_width=0.2 , platform_width=1.5, border_width=1.0, holes=False,
         ),
 
         # 下凹楼梯
-        "pyramid_stairs_inv": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(proportion=0.05,
+        "pyramid_stairs_inv_1": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(proportion=0.05,
             step_height_range=(0.05, 0.15), step_width=0.45, platform_width=1.5, border_width=1.0, holes=False,
         ),
-        "pyramid_stairs_inv": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(proportion=0.05,
+        "pyramid_stairs_inv_2": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(proportion=0.05,
             step_height_range=(0.05, 0.15), step_width=0.4, platform_width=1.5, border_width=1.0, holes=False,
         ),
-        "pyramid_stairs_inv": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(proportion=0.05,
+        "pyramid_stairs_inv_3": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(proportion=0.05,
             step_height_range=(0.05, 0.15), step_width=0.366, platform_width=1.5, border_width=1.0, holes=False,
         ),
-        "pyramid_stairs_inv": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(proportion=0.05,
+        "pyramid_stairs_inv_4": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(proportion=0.05,
             step_height_range=(0.05, 0.15), step_width=0.333, platform_width=1.5, border_width=1.0, holes=False,
         ),
-        "pyramid_stairs_inv": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(proportion=0.05,
+        "pyramid_stairs_inv_5": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(proportion=0.05,
             step_height_range=(0.05, 0.15), step_width=0.3, platform_width=1.5, border_width=1.0, holes=False,
         ),
-        "pyramid_stairs_inv": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(proportion=0.05,
+        "pyramid_stairs_inv_6": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(proportion=0.05,
             step_height_range=(0.05, 0.15), step_width=0.266, platform_width=1.5, border_width=1.0, holes=False,
         ),
-        "pyramid_stairs_inv": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(proportion=0.05,
+        "pyramid_stairs_inv_7": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(proportion=0.05,
             step_height_range=(0.05, 0.15), step_width=0.233, platform_width=1.5, border_width=1.0, holes=False,
         ),
-        "pyramid_stairs_inv": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(proportion=0.05,
+        "pyramid_stairs_inv_8": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(proportion=0.05,
             step_height_range=(0.05, 0.15), step_width=0.2, platform_width=1.5, border_width=1.0, holes=False,
         ),
     },
@@ -565,6 +566,13 @@ class ObservationsCfg:
 class EventCfg:
     """Configuration for events."""
 
+    # reset
+    randomize_nonflat_terrain = EventTerm(
+        func=mdp.randomize_nonflat_terrain_on_reset,
+        mode="reset",
+        params={"flat_terrain_name": "flat"},
+    )
+
     # startup
     physics_material = EventTerm(
         func=mdp.randomize_rigid_body_material,  # pyright: ignore[reportArgumentType]
@@ -712,7 +720,13 @@ class TerminationsCfg:
 class CurriculumCfg:
     """Curriculum terms for the MDP."""
 
-    pass
+    terrain_level = CurrTerm(
+        func=mdp.terrain_level_curriculum,
+        params={
+            "step_iters": 2500,
+            "max_level": ROUGH_TERRAINS_STAIRS_CFG.num_rows - 1,
+        },
+    )
 
 
 ##

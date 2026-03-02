@@ -79,34 +79,40 @@ class NaNSafeVecEnvWrapper:
 
         obs, rewards, dones, infos = self.env.step(actions)
 
-        obs_nan_mask = self._nonfinite_mask(obs)
         reward_nan_mask = self._nonfinite_mask(rewards)
-        input_nan_mask = self._merge_masks(obs_nan_mask, reward_nan_mask)
+        non_visual_obs_mask, visual_obs_mask = self._split_obs_nan_masks(obs)
+        non_visual_nan_mask = self._merge_masks(non_visual_obs_mask, reward_nan_mask)
 
-        if input_nan_mask is not None and input_nan_mask.any():
-            self._register_input_nan_event(input_nan_mask, "inputs")
-            self._log_first_nan_event("inputs", input_nan_mask, actions=actions, obs=obs, rewards=rewards)
-            # sanitize inputs and continue
+        has_non_visual = non_visual_nan_mask is not None and non_visual_nan_mask.any()
+        if visual_obs_mask is not None and visual_obs_mask.any() and not has_non_visual:
+            self._register_input_nan_event(visual_obs_mask, "visual_inputs")
+            self._log_first_nan_event("visual_inputs", visual_obs_mask, actions=actions, obs=obs, rewards=rewards)
+            # sanitize visual inputs and continue
+            obs = self._nan_to_num_obs(obs)
+
+        if non_visual_nan_mask is not None and non_visual_nan_mask.any():
+            self._register_nan_event(non_visual_nan_mask, "inputs")
+            self._log_first_nan_event("inputs", non_visual_nan_mask, actions=actions, obs=obs, rewards=rewards)
+
+        reset_mask = self._merge_masks(action_nan_mask, non_visual_nan_mask)
+        if reset_mask is not None and reset_mask.any():
+            if self.cfg.reset_on_nan:
+                env_ids = reset_mask.nonzero(as_tuple=False).squeeze(-1)
+                obs = self._reset_envs_and_patch_obs(obs, env_ids)
+            # ensure observations are finite before returning
             obs = self._nan_to_num_obs(obs)
             if torch.is_tensor(rewards):
                 rewards = torch.nan_to_num(rewards, nan=0.0, posinf=0.0, neginf=0.0)
 
-        if action_nan_mask is not None and action_nan_mask.any():
-            if self.cfg.reset_on_nan:
-                env_ids = action_nan_mask.nonzero(as_tuple=False).squeeze(-1)
-                obs = self._reset_envs_and_patch_obs(obs, env_ids)
-            # ensure observations are finite before returning
-            obs = self._nan_to_num_obs(obs)
-
             # mark as done and zero reward to avoid corrupting returns
             if torch.is_tensor(dones):
                 dones = dones.clone()
-                dones[action_nan_mask] = True
+                dones[reset_mask] = True
             if torch.is_tensor(rewards):
                 rewards = rewards.clone()
-                rewards[action_nan_mask] = 0.0
+                rewards[reset_mask] = 0.0
 
-            infos = self._attach_nan_info(infos, action_nan_mask)
+            infos = self._attach_nan_info(infos, reset_mask)
 
         return obs, rewards, dones, infos
 
@@ -360,6 +366,26 @@ class NaNSafeVecEnvWrapper:
                 mask = value_mask if mask is None else (mask | value_mask)
             return mask
         return None
+
+    def _split_obs_nan_masks(self, obs):
+        if torch.is_tensor(obs):
+            return self._nonfinite_mask_from_tensor(obs), None
+        if isinstance(obs, dict) or hasattr(obs, "items"):
+            visual_keys = {"depth_head", "depth_back", "heightmap"}
+            non_visual_mask = None
+            visual_mask = None
+            for key, value in obs.items():
+                if not torch.is_tensor(value):
+                    continue
+                value_mask = self._nonfinite_mask_from_tensor(value)
+                if value_mask is None:
+                    continue
+                if key in visual_keys:
+                    visual_mask = value_mask if visual_mask is None else (visual_mask | value_mask)
+                else:
+                    non_visual_mask = value_mask if non_visual_mask is None else (non_visual_mask | value_mask)
+            return non_visual_mask, visual_mask
+        return None, None
 
     def _nonfinite_mask_from_tensor(self, tensor: torch.Tensor) -> torch.Tensor | None:
         if tensor.numel() == 0:

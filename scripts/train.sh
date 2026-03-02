@@ -39,3 +39,5 @@ python scripts/rsl_rl/train.py \
 --checkpoint model_25000.pt \
 --num_envs 4096 \
 --headless 
+
+# 训练, 0302

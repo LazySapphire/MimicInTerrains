@@ -8,6 +8,8 @@ from isaaclab.assets import Articulation
 from isaaclab.envs.mdp.events import _randomize_prop_by_op
 from isaaclab.managers import SceneEntityCfg
 
+from .terrain_utils import get_flat_env_mask, get_flat_terrain_columns
+
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
 
@@ -91,3 +93,54 @@ def randomize_rigid_body_com(
 
     # Set the new coms
     asset.root_physx_view.set_coms(coms, env_ids)
+
+
+def randomize_nonflat_terrain_on_reset(
+    env: ManagerBasedEnv,
+    env_ids: torch.Tensor | None,
+    flat_terrain_name: str = "flat",
+):
+    """Randomize non-flat envs to a uniformly sampled non-flat terrain tile on reset."""
+    terrain = getattr(env.scene, "terrain", None)
+    if terrain is None or getattr(terrain, "terrain_origins", None) is None:
+        return
+    if env_ids is None:
+        env_ids = torch.arange(env.scene.num_envs, device=env.device)
+    if env_ids.numel() == 0:
+        return
+
+    terrain_origins = terrain.terrain_origins
+    num_rows, num_cols = terrain_origins.shape[:2]
+    if num_rows == 0 or num_cols == 0:
+        return
+
+    flat_cols = get_flat_terrain_columns(terrain, flat_terrain_name)
+    if len(flat_cols) >= num_cols:
+        return
+    nonflat_cols = [col for col in range(num_cols) if col not in flat_cols]
+    if len(nonflat_cols) == 0:
+        return
+
+    env_ids = env_ids.to(terrain.env_origins.device)
+    flat_mask = get_flat_env_mask(terrain, flat_cols)
+    if flat_mask.numel() == 0:
+        return
+    nonflat_env_ids = env_ids[~flat_mask[env_ids]]
+    if nonflat_env_ids.numel() == 0:
+        return
+
+    max_init_level = terrain.cfg.max_init_terrain_level
+    if max_init_level is None:
+        max_init_level = num_rows - 1
+    else:
+        max_init_level = min(int(max_init_level), num_rows - 1)
+    if max_init_level < 0:
+        return
+
+    cols_tensor = torch.tensor(nonflat_cols, device=terrain.env_origins.device, dtype=torch.long)
+    rand_cols = cols_tensor[torch.randint(0, len(nonflat_cols), (len(nonflat_env_ids),), device=terrain.env_origins.device)]
+    rand_rows = torch.randint(0, max_init_level + 1, (len(nonflat_env_ids),), device=terrain.env_origins.device)
+
+    terrain.terrain_types[nonflat_env_ids] = rand_cols
+    terrain.terrain_levels[nonflat_env_ids] = rand_rows
+    terrain.env_origins[nonflat_env_ids] = terrain_origins[rand_rows, rand_cols]
