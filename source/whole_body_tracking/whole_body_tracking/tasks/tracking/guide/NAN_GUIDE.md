@@ -15,7 +15,7 @@ Behavior summary:
 - If NaN action/input events exceed thresholds: raise an error to surface the root cause.
 
 Config via environment variables (see `NaNGuardConfig.from_env()` for defaults):
-- `WBT_NAN_RAISE`: raise on excess NaN events
+- `WBT_NAN_RAISE`: raise on excess NaN events (default off)
 - `WBT_NAN_RESET`: reset env on NaN/Inf
 - `WBT_NAN_ZERO_ACTION`: zero actions when NaN/Inf appears
 - `WBT_NAN_MAX_TOTAL`: max total NaN events
@@ -28,6 +28,7 @@ Logging:
 - Console warnings with step counts and env ids.
 - `nan_guard.log` under `log_dir` with detailed first-event summaries.
 - First-event summaries also include the indices of non-finite entries per tensor (capped by `WBT_NAN_LOG_POS_MAX`).
+- Training loop will sanitize non-finite step data and attach `nan_drop_mask` to `extras` for logging.
 
 ## 2. Policy-Side Numerical Guards
 When building `Normal(mean, std)`, policy code sanitizes `mean/std` with `nan_to_num` and clamping:

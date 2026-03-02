@@ -14,6 +14,8 @@
 
 > 说明：项目当前使用自定义 `EventCfg`，reset 事件由其显式配置。
 
+> 说明：NaN 异常由 termination 机制触发 reset（并在训练循环中对异常 step 做 `nan_to_num` 处理）。
+
 ## 3. 重置地形（Terrain）
 - 当前使用 `BalancedTerrainImporter` 初始化地形分配。
 - 新增 reset 事件：

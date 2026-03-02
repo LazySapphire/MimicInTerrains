@@ -15,7 +15,7 @@ class NaNGuardConfig:
     max_nan_resets_per_window: int = 10
     window_steps: int = 1000
     log_every: int = 1
-    raise_on_excess: bool = True
+    raise_on_excess: bool = False
     reset_on_nan: bool = True
     zero_actions_on_nan: bool = True
     log_first_event: bool = True
@@ -28,7 +28,7 @@ class NaNGuardConfig:
             max_nan_resets_per_window=int(os.getenv("WBT_NAN_MAX_WINDOW", "10")),
             window_steps=int(os.getenv("WBT_NAN_WINDOW_STEPS", "1000")),
             log_every=int(os.getenv("WBT_NAN_LOG_EVERY", "1")),
-            raise_on_excess=os.getenv("WBT_NAN_RAISE", "1") not in ("0", "false", "False"),
+            raise_on_excess=os.getenv("WBT_NAN_RAISE", "0") not in ("0", "false", "False"),
             reset_on_nan=os.getenv("WBT_NAN_RESET", "1") not in ("0", "false", "False"),
             zero_actions_on_nan=os.getenv("WBT_NAN_ZERO_ACTION", "1") not in ("0", "false", "False"),
             log_first_event=os.getenv("WBT_NAN_LOG_FIRST", "1") not in ("0", "false", "False"),
@@ -74,6 +74,7 @@ class NaNSafeVecEnvWrapper:
         if action_nan_mask is not None and action_nan_mask.any():
             self._register_nan_event(action_nan_mask, "actions")
             self._log_first_nan_event("actions", action_nan_mask, actions=actions)
+            self._set_env_nan_mask("nan_action_mask", action_nan_mask)
             if self.cfg.zero_actions_on_nan:
                 actions = torch.nan_to_num(actions, nan=0.0, posinf=0.0, neginf=0.0)
 
@@ -94,25 +95,10 @@ class NaNSafeVecEnvWrapper:
             self._register_nan_event(non_visual_nan_mask, "inputs")
             self._log_first_nan_event("inputs", non_visual_nan_mask, actions=actions, obs=obs, rewards=rewards)
 
-        reset_mask = self._merge_masks(action_nan_mask, non_visual_nan_mask)
-        if reset_mask is not None and reset_mask.any():
-            if self.cfg.reset_on_nan:
-                env_ids = reset_mask.nonzero(as_tuple=False).squeeze(-1)
-                obs = self._reset_envs_and_patch_obs(obs, env_ids)
-            # ensure observations are finite before returning
-            obs = self._nan_to_num_obs(obs)
-            if torch.is_tensor(rewards):
-                rewards = torch.nan_to_num(rewards, nan=0.0, posinf=0.0, neginf=0.0)
-
-            # mark as done and zero reward to avoid corrupting returns
-            if torch.is_tensor(dones):
-                dones = dones.clone()
-                dones[reset_mask] = True
-            if torch.is_tensor(rewards):
-                rewards = rewards.clone()
-                rewards[reset_mask] = 0.0
-
-            infos = self._attach_nan_info(infos, reset_mask)
+        # always sanitize outputs to avoid propagating NaN/Inf into buffers
+        obs = self._nan_to_num_obs(obs)
+        if torch.is_tensor(rewards):
+            rewards = torch.nan_to_num(rewards, nan=0.0, posinf=0.0, neginf=0.0)
 
         return obs, rewards, dones, infos
 
@@ -404,3 +390,12 @@ class NaNSafeVecEnvWrapper:
                 continue
             merged = mask if merged is None else (merged | mask)
         return merged
+
+    def _set_env_nan_mask(self, name: str, mask: torch.Tensor) -> None:
+        target = getattr(self.env, "unwrapped", None)
+        if target is None:
+            target = self.env
+        try:
+            setattr(target, name, mask.detach())
+        except Exception:
+            pass

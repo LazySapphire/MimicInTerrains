@@ -21,6 +21,28 @@ rsl_on_policy_runner.HeightmapActorCritic = HeightmapActorCritic
 rsl_on_policy_runner.DepthVisionActorCritic = DepthVisionActorCritic
 
 
+def _nonfinite_mask_from_tensor(tensor: torch.Tensor | None) -> torch.Tensor | None:
+    if not torch.is_tensor(tensor):
+        return None
+    if tensor.numel() == 0:
+        return None
+    if tensor.dim() == 0:
+        return ~torch.isfinite(tensor).unsqueeze(0)
+    if tensor.dim() == 1:
+        return ~torch.isfinite(tensor)
+    flat = tensor.view(tensor.shape[0], -1)
+    return ~torch.isfinite(flat).all(dim=1)
+
+
+def _merge_nonfinite_masks(*masks: torch.Tensor | None) -> torch.Tensor | None:
+    merged = None
+    for mask in masks:
+        if mask is None:
+            continue
+        merged = mask if merged is None else (merged | mask)
+    return merged
+
+
 def _resolve_visual_heightmap_mode(env) -> str:
     """从 env.cfg 读取视觉高程图模式，默认返回 'on'。"""
     cfg = getattr(env.unwrapped, "cfg", None)
@@ -275,16 +297,77 @@ class MotionOnPolicyRunner(OnPolicyRunner):
         # Start training
         start_iter = self.current_learning_iteration
         tot_iter = start_iter + num_learning_iterations
+        warned_nonfinite_obs = False
+        warned_nonfinite_actions = False
+        warned_nonfinite_step = False
         for it in range(start_iter, tot_iter):
             self._update_curriculum_for_iteration(it)
             start = time.time()
             # Rollout
             with torch.inference_mode():
                 for _ in range(self.num_steps_per_env):
+                    if not torch.isfinite(obs).all():
+                        if not warned_nonfinite_obs:
+                            print("[WARN] Non-finite observations detected before policy act. Sanitizing to zeros.")
+                            warned_nonfinite_obs = True
+                        obs = torch.nan_to_num(obs, nan=0.0, posinf=0.0, neginf=0.0)
                     # Sample actions
                     actions = self.alg.act(obs)
+                    if not torch.isfinite(actions).all():
+                        if not warned_nonfinite_actions:
+                            print("[WARN] Non-finite actions detected from policy. Sanitizing transitions.")
+                            warned_nonfinite_actions = True
+                        actions = torch.nan_to_num(actions, nan=0.0, posinf=0.0, neginf=0.0)
+                        # overwrite stored transition tensors to avoid NaN in buffers
+                        self.alg.transition.actions = actions
+                        for name in ("actions_log_prob", "action_mean", "action_sigma", "values"):
+                            tensor = getattr(self.alg.transition, name, None)
+                            if torch.is_tensor(tensor):
+                                setattr(
+                                    self.alg.transition,
+                                    name,
+                                    torch.nan_to_num(tensor, nan=0.0, posinf=0.0, neginf=0.0),
+                                )
                     # Step the environment
                     obs, rewards, dones, extras = self.env.step(actions.to(self.env.device))
+                    # sanitize and mark termination for any non-finite outputs
+                    nonfinite_mask = _merge_nonfinite_masks(
+                        _nonfinite_mask_from_tensor(rewards),
+                        _nonfinite_mask_from_tensor(dones),
+                        _nonfinite_mask_from_tensor(actions),
+                        _nonfinite_mask_from_tensor(getattr(self.alg.transition, "values", None)),
+                        _nonfinite_mask_from_tensor(getattr(self.alg.transition, "actions_log_prob", None)),
+                        _nonfinite_mask_from_tensor(getattr(self.alg.transition, "action_mean", None)),
+                        _nonfinite_mask_from_tensor(getattr(self.alg.transition, "action_sigma", None)),
+                        _nonfinite_mask_from_tensor(getattr(self.alg.transition, "observations", None)),
+                        _nonfinite_mask_from_tensor(obs),
+                    )
+                    if nonfinite_mask is not None and nonfinite_mask.any():
+                        if not warned_nonfinite_step:
+                            print("[WARN] Non-finite step data detected; zeroing and marking done to skip buffer.")
+                            warned_nonfinite_step = True
+                        obs = torch.nan_to_num(obs, nan=0.0, posinf=0.0, neginf=0.0)
+                        rewards = torch.nan_to_num(rewards, nan=0.0, posinf=0.0, neginf=0.0)
+                        dones = dones.clone()
+                        dones[nonfinite_mask] = 1
+                        if isinstance(extras, dict):
+                            extras = dict(extras)
+                            extras["nan_drop_mask"] = nonfinite_mask
+                        # overwrite transition tensors for bad envs
+                        if isinstance(self.alg.transition.observations, dict) or hasattr(self.alg.transition.observations, "items"):
+                            for key, value in self.alg.transition.observations.items():
+                                if torch.is_tensor(value):
+                                    value[nonfinite_mask] = 0.0
+                        elif torch.is_tensor(self.alg.transition.observations):
+                            self.alg.transition.observations[nonfinite_mask] = 0.0
+                        if torch.is_tensor(self.alg.transition.actions):
+                            self.alg.transition.actions[nonfinite_mask] = 0.0
+                        for name in ("actions_log_prob", "action_mean", "action_sigma", "values"):
+                            tensor = getattr(self.alg.transition, name, None)
+                            if torch.is_tensor(tensor):
+                                tensor = torch.nan_to_num(tensor, nan=0.0, posinf=0.0, neginf=0.0)
+                                tensor[nonfinite_mask] = 0.0
+                                setattr(self.alg.transition, name, tensor)
                     # Move to device
                     obs, rewards, dones = (obs.to(self.device), rewards.to(self.device), dones.to(self.device))
                     # Process the step

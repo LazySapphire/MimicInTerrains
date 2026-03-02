@@ -92,3 +92,67 @@ def left_flat_terrain(
     on_flat = in_bounds & col_is_flat
     # 只对分配到 flat 的环境生效
     return flat_env_mask & (~on_flat)
+
+
+def nan_nonvisual_or_action(
+    env: ManagerBasedRLEnv,
+    policy_group: str = "policy",
+    critic_group: str = "critic",
+) -> torch.Tensor:
+    """Terminate envs if non-visual observations or actions contain NaN/Inf."""
+    device = env.device
+
+    def _nonfinite_mask_from_tensor(tensor: torch.Tensor) -> torch.Tensor | None:
+        if tensor.numel() == 0:
+            return None
+        if tensor.dim() == 0:
+            return ~torch.isfinite(tensor).unsqueeze(0)
+        if tensor.dim() == 1:
+            return ~torch.isfinite(tensor)
+        flat = tensor.view(tensor.shape[0], -1)
+        return ~torch.isfinite(flat).all(dim=1)
+
+    def _nonfinite_mask(data) -> torch.Tensor | None:
+        if torch.is_tensor(data):
+            return _nonfinite_mask_from_tensor(data)
+        if isinstance(data, dict) or hasattr(data, "items"):
+            mask = None
+            for _, value in data.items():
+                if not torch.is_tensor(value):
+                    continue
+                value_mask = _nonfinite_mask_from_tensor(value)
+                if value_mask is None:
+                    continue
+                mask = value_mask if mask is None else (mask | value_mask)
+            return mask
+        return None
+
+    nan_mask = None
+
+    # 1) action NaN/Inf (from wrapper if available, otherwise from action_manager)
+    action_mask = getattr(env, "_nan_action_mask", None)
+    if torch.is_tensor(action_mask):
+        nan_mask = action_mask.to(device)
+        env._nan_action_mask = None
+    else:
+        actions = getattr(getattr(env, "action_manager", None), "_action", None)
+        if torch.is_tensor(actions):
+            action_mask = _nonfinite_mask_from_tensor(actions)
+            if action_mask is not None:
+                nan_mask = action_mask if nan_mask is None else (nan_mask | action_mask)
+
+    # 2) non-visual observations (policy/critic groups)
+    if hasattr(env, "observation_manager"):
+        obs_manager = env.observation_manager
+        for group in (policy_group, critic_group):
+            if group not in obs_manager.active_terms:
+                continue
+            group_obs = obs_manager.compute_group(group)
+            group_mask = _nonfinite_mask(group_obs)
+            if group_mask is None:
+                continue
+            nan_mask = group_mask if nan_mask is None else (nan_mask | group_mask)
+
+    if nan_mask is None:
+        return torch.zeros(env.num_envs, dtype=torch.bool, device=device)
+    return nan_mask.to(dtype=torch.bool, device=device)
