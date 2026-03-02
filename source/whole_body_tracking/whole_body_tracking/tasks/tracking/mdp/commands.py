@@ -397,6 +397,10 @@ class MotionCommand(CommandTerm):
             right_foot_body_name=self.cfg.adapt_ref_height_right_foot_body_name,
             env_ids=env_ids,
         )
+        if z_l is None or z_r is None:
+            # Height query unavailable: disable residual usage for these envs.
+            self._height_residual_valid[env_ids] = False
+            return
 
         z_ref, delta_h = compute_reference_height_and_residual(
             z_l,
@@ -405,15 +409,27 @@ class MotionCommand(CommandTerm):
             weight_r,
             nominal_height=self.cfg.capture_point_nominal_terrain_height,
         )
-        if z_ref is not None:
-            self._terrain_ref_height[env_ids] = z_ref
-        if delta_h is not None:
-            prev_filtered = self._height_residual_filtered[env_ids]
-            filtered = lowpass_height_residual(delta_h, prev_filtered)
-            valid = self._height_residual_valid[env_ids]
-            filtered = torch.where(valid, filtered, delta_h)
-            self._height_residual_filtered[env_ids] = filtered
-            self._height_residual_valid[env_ids] = True
+        if z_ref is None or delta_h is None:
+            self._height_residual_valid[env_ids] = False
+            return
+
+        finite = torch.isfinite(z_ref) & torch.isfinite(delta_h)
+        if finite.any():
+            env_ids_valid = env_ids[finite]
+            z_ref_valid = z_ref[finite]
+            delta_h_valid = delta_h[finite]
+            self._terrain_ref_height[env_ids_valid] = z_ref_valid
+            prev_filtered = self._height_residual_filtered[env_ids_valid]
+            filtered = lowpass_height_residual(delta_h_valid, prev_filtered)
+            valid_prev = self._height_residual_valid[env_ids_valid]
+            filtered = torch.where(valid_prev, filtered, delta_h_valid)
+            self._height_residual_filtered[env_ids_valid] = filtered
+            self._height_residual_valid[env_ids_valid] = True
+
+        if (~finite).any():
+            env_ids_bad = env_ids[~finite]
+            self._height_residual_filtered[env_ids_bad] = 0.0
+            self._height_residual_valid[env_ids_bad] = False
 
     def _update_metrics(self):
         # 计算目标 motion 与当前机器人状态的误差指标。
@@ -467,7 +483,7 @@ class MotionCommand(CommandTerm):
                 else:
                     terrain_heights = self._env.scene.env_origins[env_ids, 2].clone()
             else:
-                misses = torch.isinf(terrain_heights)
+                misses = ~torch.isfinite(terrain_heights)
                 if misses.any():
                     if env_ids == slice(None):
                         fallback = self._env.scene.env_origins[:, 2]
@@ -581,7 +597,7 @@ class MotionCommand(CommandTerm):
             if terrain_heights is None:
                 terrain_heights = self._env.scene.env_origins[env_ids_tensor, 2].clone()
             else:
-                misses = torch.isinf(terrain_heights)
+                misses = ~torch.isfinite(terrain_heights)
                 if misses.any():
                     terrain_heights = terrain_heights.clone()
                     terrain_heights[misses] = self._env.scene.env_origins[env_ids_tensor, 2][misses]
@@ -632,7 +648,7 @@ class MotionCommand(CommandTerm):
                 else:
                     heights = self._env.scene.env_origins[env_ids, 2].clone()
             else:
-                misses = torch.isinf(heights)
+                misses = ~torch.isfinite(heights)
                 if misses.any():
                     if env_ids is None:
                         fallback = self._env.scene.env_origins[:, 2]
@@ -681,7 +697,13 @@ class MotionCommand(CommandTerm):
 
     def _height_cache_at_xy(self, terrain, xy: torch.Tensor) -> torch.Tensor | None:
         # 使用预先栅格化的地形高度缓存，通过双线性插值查询高度。
-        return self._height_cache.get_heights(terrain, xy, self._get_terrain_warp_mesh, raycast_mesh)
+        return self._height_cache.get_heights(
+            terrain,
+            xy,
+            self._get_terrain_warp_mesh,
+            raycast_mesh,
+            heightfield_query_fn=lambda query_xy: self._heightfield_heights_at_xy(terrain, query_xy),
+        )
 
     def _heightfield_heights_at_xy(self, terrain, xy: torch.Tensor) -> torch.Tensor | None:
         # 自动探测 terrain 支持的 API，并缓存可用的查询函数与模式。

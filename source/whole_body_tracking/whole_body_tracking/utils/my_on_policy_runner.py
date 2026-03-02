@@ -34,6 +34,33 @@ def _nonfinite_mask_from_tensor(tensor: torch.Tensor | None) -> torch.Tensor | N
     return ~torch.isfinite(flat).all(dim=1)
 
 
+def _nonfinite_mask_from_data(data) -> torch.Tensor | None:
+    if torch.is_tensor(data):
+        return _nonfinite_mask_from_tensor(data)
+    if isinstance(data, dict) or hasattr(data, "items"):
+        mask = None
+        for _, value in data.items():
+            if not torch.is_tensor(value):
+                continue
+            value_mask = _nonfinite_mask_from_tensor(value)
+            if value_mask is None:
+                continue
+            mask = value_mask if mask is None else (mask | value_mask)
+        return mask
+    return None
+
+
+def _nan_to_num_data(data):
+    if torch.is_tensor(data):
+        return torch.nan_to_num(data, nan=0.0, posinf=0.0, neginf=0.0)
+    if isinstance(data, dict) or hasattr(data, "items"):
+        for key, value in data.items():
+            if torch.is_tensor(value):
+                data[key] = torch.nan_to_num(value, nan=0.0, posinf=0.0, neginf=0.0)
+        return data
+    return data
+
+
 def _merge_nonfinite_masks(*masks: torch.Tensor | None) -> torch.Tensor | None:
     merged = None
     for mask in masks:
@@ -306,11 +333,12 @@ class MotionOnPolicyRunner(OnPolicyRunner):
             # Rollout
             with torch.inference_mode():
                 for _ in range(self.num_steps_per_env):
-                    if not torch.isfinite(obs).all():
+                    obs_nonfinite_mask = _nonfinite_mask_from_data(obs)
+                    if obs_nonfinite_mask is not None and obs_nonfinite_mask.any():
                         if not warned_nonfinite_obs:
                             print("[WARN] Non-finite observations detected before policy act. Sanitizing to zeros.")
                             warned_nonfinite_obs = True
-                        obs = torch.nan_to_num(obs, nan=0.0, posinf=0.0, neginf=0.0)
+                        obs = _nan_to_num_data(obs)
                     # Sample actions
                     actions = self.alg.act(obs)
                     if not torch.isfinite(actions).all():
@@ -332,22 +360,22 @@ class MotionOnPolicyRunner(OnPolicyRunner):
                     obs, rewards, dones, extras = self.env.step(actions.to(self.env.device))
                     # sanitize and mark termination for any non-finite outputs
                     nonfinite_mask = _merge_nonfinite_masks(
-                        _nonfinite_mask_from_tensor(rewards),
-                        _nonfinite_mask_from_tensor(dones),
-                        _nonfinite_mask_from_tensor(actions),
-                        _nonfinite_mask_from_tensor(getattr(self.alg.transition, "values", None)),
-                        _nonfinite_mask_from_tensor(getattr(self.alg.transition, "actions_log_prob", None)),
-                        _nonfinite_mask_from_tensor(getattr(self.alg.transition, "action_mean", None)),
-                        _nonfinite_mask_from_tensor(getattr(self.alg.transition, "action_sigma", None)),
-                        _nonfinite_mask_from_tensor(getattr(self.alg.transition, "observations", None)),
-                        _nonfinite_mask_from_tensor(obs),
+                        _nonfinite_mask_from_data(rewards),
+                        _nonfinite_mask_from_data(dones),
+                        _nonfinite_mask_from_data(actions),
+                        _nonfinite_mask_from_data(getattr(self.alg.transition, "values", None)),
+                        _nonfinite_mask_from_data(getattr(self.alg.transition, "actions_log_prob", None)),
+                        _nonfinite_mask_from_data(getattr(self.alg.transition, "action_mean", None)),
+                        _nonfinite_mask_from_data(getattr(self.alg.transition, "action_sigma", None)),
+                        _nonfinite_mask_from_data(getattr(self.alg.transition, "observations", None)),
+                        _nonfinite_mask_from_data(obs),
                     )
                     if nonfinite_mask is not None and nonfinite_mask.any():
                         if not warned_nonfinite_step:
                             print("[WARN] Non-finite step data detected; zeroing and marking done to skip buffer.")
                             warned_nonfinite_step = True
-                        obs = torch.nan_to_num(obs, nan=0.0, posinf=0.0, neginf=0.0)
-                        rewards = torch.nan_to_num(rewards, nan=0.0, posinf=0.0, neginf=0.0)
+                        obs = _nan_to_num_data(obs)
+                        rewards = _nan_to_num_data(rewards)
                         dones = dones.clone()
                         dones[nonfinite_mask] = 1
                         if isinstance(extras, dict):

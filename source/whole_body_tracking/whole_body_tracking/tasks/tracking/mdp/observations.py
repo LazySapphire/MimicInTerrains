@@ -72,6 +72,9 @@ def motion_anchor_pos_b(env: ManagerBasedEnv, command_name: str) -> torch.Tensor
         command.anchor_quat_w,
     )
 
+    if pos.numel() > 0 and not torch.isfinite(pos).all():
+        _log_motion_anchor_nan(env, command, pos)
+
     return pos.view(env.num_envs, -1)
 
 
@@ -86,6 +89,40 @@ def motion_anchor_ori_b(env: ManagerBasedEnv, command_name: str) -> torch.Tensor
     )
     mat = matrix_from_quat(ori)
     return mat[..., :2].reshape(mat.shape[0], -1)
+
+
+def _log_motion_anchor_nan(env: ManagerBasedEnv, command: MotionCommand, pos_b: torch.Tensor) -> None:
+    mask = ~torch.isfinite(pos_b).all(dim=1)
+    if not torch.any(mask):
+        return
+    logged = getattr(env, "_nan_motion_anchor_logged", None)
+    if logged is None:
+        logged = set()
+        setattr(env, "_nan_motion_anchor_logged", logged)
+    env_ids = mask.nonzero(as_tuple=False).squeeze(-1).tolist()
+    new_ids = [env_id for env_id in env_ids if env_id not in logged]
+    if not new_ids:
+        return
+    step = getattr(command, "_control_step_count", -1)
+    max_logs = 5
+    for env_id in new_ids[:max_logs]:
+        logged.add(env_id)
+        rap = command.robot_anchor_pos_w[env_id].detach().cpu().tolist()
+        raq = command.robot_anchor_quat_w[env_id].detach().cpu().tolist()
+        ap = command.anchor_pos_w[env_id].detach().cpu().tolist()
+        aq = command.anchor_quat_w[env_id].detach().cpu().tolist()
+        print(
+            "[WARN] motion_anchor_pos_b non-finite detected "
+            f"env_id={env_id} step={step} "
+            f"robot_anchor_pos_w={rap} robot_anchor_quat_w={raq} "
+            f"anchor_pos_w={ap} anchor_quat_w={aq}"
+        )
+    if len(new_ids) > max_logs:
+        remaining = len(new_ids) - max_logs
+        print(
+            f"[WARN] motion_anchor_pos_b non-finite: {remaining} additional envs suppressed. "
+            f"env_ids={new_ids[max_logs:]}"
+        )
 
 
 def zero_observation(env: ManagerBasedEnv, dim: int) -> torch.Tensor:
@@ -401,7 +438,7 @@ def terrain_heightmap(
             fallback = fallback_z[:, 2]
         heights = fallback.repeat_interleave(points_per_env)
     else:
-        misses = torch.isinf(heights)
+        misses = ~torch.isfinite(heights)
         if torch.any(misses):
             fallback_z = getattr(env.scene, "env_origins", None)
             if fallback_z is None:

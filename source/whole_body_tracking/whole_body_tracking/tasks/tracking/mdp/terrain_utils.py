@@ -184,7 +184,12 @@ class HeightCache:
         terrain: TerrainImporter,
         xy: torch.Tensor,
         get_mesh_fn: Callable[[], object | None],
-        raycast_fn: Callable[[torch.Tensor, torch.Tensor, object], tuple[torch.Tensor, object | None, object | None, object | None]],
+        raycast_fn: Callable[
+            [torch.Tensor, torch.Tensor, object],
+            tuple[torch.Tensor, object | None, object | None, object | None],
+        ],
+        *,
+        heightfield_query_fn: Callable[[torch.Tensor], torch.Tensor | None] | None = None,
     ) -> torch.Tensor | None:
         """获取输入 XY 坐标的地面高度（若缓存可用）。"""
         if self._resolution is None or self._resolution <= 0.0:
@@ -192,7 +197,7 @@ class HeightCache:
         if self._available is False:
             return None
         if self._cache is None:
-            if not self._build_cache(terrain, get_mesh_fn, raycast_fn):
+            if not self._build_cache(terrain, get_mesh_fn, raycast_fn, heightfield_query_fn=heightfield_query_fn):
                 self._available = False
                 return None
         return query_height_cache(self._cache, xy)
@@ -201,16 +206,17 @@ class HeightCache:
         self,
         terrain: TerrainImporter,
         get_mesh_fn: Callable[[], object | None],
-        raycast_fn: Callable[[torch.Tensor, torch.Tensor, object], tuple[torch.Tensor, object | None, object | None, object | None]],
+        raycast_fn: Callable[
+            [torch.Tensor, torch.Tensor, object],
+            tuple[torch.Tensor, object | None, object | None, object | None],
+        ],
+        *,
+        heightfield_query_fn: Callable[[torch.Tensor], torch.Tensor | None] | None = None,
     ) -> bool:
         bounds = compute_terrain_bounds(terrain)
         if bounds is None:
             return False
         min_x, max_x, min_y, max_y = bounds
-
-        mesh = get_mesh_fn()
-        if mesh is None:
-            return False
 
         resolution = float(self._resolution)
         xs = torch.arange(min_x, max_x + resolution, resolution, device=self._device)
@@ -219,15 +225,32 @@ class HeightCache:
         grid_xy = torch.stack([grid_x.reshape(-1), grid_y.reshape(-1)], dim=-1)
 
         heights = torch.empty(grid_xy.shape[0], device=self._device)
-        for start in range(0, grid_xy.shape[0], self._chunk_size):
-            end = min(start + self._chunk_size, grid_xy.shape[0])
-            ray_starts = torch.zeros((end - start, 3), device=self._device)
-            ray_starts[:, :2] = grid_xy[start:end]
-            ray_starts[:, 2] = self._ray_start
-            ray_dirs = torch.zeros_like(ray_starts)
-            ray_dirs[:, 2] = -1.0
-            ray_hits = raycast_fn(ray_starts, ray_dirs, mesh)[0]
-            heights[start:end] = ray_hits[:, 2]
+        used_heightfield = False
+        if heightfield_query_fn is not None:
+            try:
+                hf_heights = heightfield_query_fn(grid_xy)
+            except Exception:
+                hf_heights = None
+            if hf_heights is not None:
+                if hf_heights.dim() != 1:
+                    hf_heights = hf_heights.view(-1)
+                if hf_heights.shape[0] == grid_xy.shape[0]:
+                    heights[:] = hf_heights.to(self._device)
+                    used_heightfield = True
+
+        if not used_heightfield:
+            mesh = get_mesh_fn()
+            if mesh is None:
+                return False
+            for start in range(0, grid_xy.shape[0], self._chunk_size):
+                end = min(start + self._chunk_size, grid_xy.shape[0])
+                ray_starts = torch.zeros((end - start, 3), device=self._device)
+                ray_starts[:, :2] = grid_xy[start:end]
+                ray_starts[:, 2] = self._ray_start
+                ray_dirs = torch.zeros_like(ray_starts)
+                ray_dirs[:, 2] = -1.0
+                ray_hits = raycast_fn(ray_starts, ray_dirs, mesh)[0]
+                heights[start:end] = ray_hits[:, 2]
 
         heights = heights.view(len(ys), len(xs))
         self._cache = {

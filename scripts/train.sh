@@ -34,7 +34,7 @@ python scripts/rsl_rl/train.py \
 --run_name Rough \
 --resume True \
 --log_path g1_flat \
---load_run 2026-02-28_00-23-41_depth --vision_type depth \
+--load_run 2026-02-28_00-24-19_heightmap --vision_type heightmap \
 --motion_type dance \
 --checkpoint model_25000.pt \
 --num_envs 4096 \

@@ -76,6 +76,8 @@ terrain_height_cache_resolution: float | None = 0.05
 4. **none**  
    - 直接返回 None（不做高度修正）。
 
+补充：任何 **NaN/Inf** 的高度返回都会被当作 miss 处理，回退到 `env_origins` 或 anchor 高度。
+
 ## 5. 高度缓存（HeightCache）
 
 封装于 `terrain_utils.py`：
@@ -95,6 +97,8 @@ class HeightCache:
 - 仅适用于**静态地形**且**无悬空结构**（每个 XY 只有单值高度）。
 - 分辨率越小精度越高，但内存与构建耗时越大。
 - 若坐标超出缓存覆盖范围，返回 `inf`，上层会用 env 原点高度兜底。
+- 若缓存中出现 NaN（通常来自 raycast），上层会将其视为 miss 并回退。
+ - 缓存构建优先使用 heightfield 查询（若地形提供），否则回退到 raycast 构建。
 
 ## 6. 关键函数与接口位置
 

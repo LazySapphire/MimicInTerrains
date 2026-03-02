@@ -142,3 +142,7 @@ H_f(t) = H_f(t-dt) + gamma * (delta_h - H_f(t-dt))
 
 3. **高度偏置互斥**  
    启用 `adapt_ref_height` 后，仅使用残差作为高度偏置，不再叠加 anchor 的投影高度。
+
+4. **非有限值兜底**  
+   如果 `z_l/z_r` 或 `z_ref/delta_h` 出现 NaN/Inf，则该环境的高度残差会被标记为无效（`_height_residual_valid=False`），
+   并回退为零残差使用，避免将非有限值传播到 `anchor_pos_w`。
