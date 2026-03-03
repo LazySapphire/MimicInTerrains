@@ -724,7 +724,9 @@ class CurriculumCfg:
     terrain_level = CurrTerm(
         func=mdp.terrain_level_curriculum,
         params={
-            "step_iters": 2500,
+            "timeout_threshold": 0.5,
+            "cooldown_iters": 500,
+            "initial_level": 0,
             "max_level": ROUGH_TERRAINS_STAIRS_CFG.num_rows - 1,
         },
     )

@@ -70,6 +70,39 @@ def _merge_nonfinite_masks(*masks: torch.Tensor | None) -> torch.Tensor | None:
     return merged
 
 
+def _to_float_scalar(value) -> float | None:
+    if torch.is_tensor(value):
+        if value.numel() == 0:
+            return None
+        return float(value.detach().float().mean().item())
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _extract_episode_timeout_rate(ep_infos: list[dict]) -> float | None:
+    """Extract mean Episode_Termination/time_out from collected episode infos."""
+    values: list[float] = []
+    keys = ("Episode_Termination/time_out", "Termination/time_out", "time_out")
+    for info in ep_infos:
+        if not isinstance(info, dict):
+            continue
+        timeout_value = None
+        for key in keys:
+            if key in info:
+                timeout_value = info[key]
+                break
+        if timeout_value is None:
+            continue
+        value = _to_float_scalar(timeout_value)
+        if value is not None:
+            values.append(value)
+    if len(values) == 0:
+        return None
+    return float(sum(values) / len(values))
+
+
 def _resolve_visual_heightmap_mode(env) -> str:
     """从 env.cfg 读取视觉高程图模式，默认返回 'on'。"""
     cfg = getattr(env.unwrapped, "cfg", None)
@@ -280,12 +313,13 @@ class MotionOnPolicyRunner(OnPolicyRunner):
         super().__init__(env, train_cfg, log_dir, device)
         self.registry_name = registry_name
 
-    def _update_curriculum_for_iteration(self, iteration: int) -> None:
+    def _update_curriculum_for_iteration(self, iteration: int, timeout_rate: float | None = None) -> None:
         env = getattr(self.env, "unwrapped", None)
         if env is None:
             env = self.env
         if hasattr(env, "curriculum_manager"):
             setattr(env, "learning_iteration", int(iteration))
+            setattr(env, "episode_timeout_rate", timeout_rate)
             env.curriculum_manager.compute(env_ids=None)
 
     def learn(self, num_learning_iterations: int, init_at_random_ep_len: bool = False) -> None:
@@ -327,8 +361,9 @@ class MotionOnPolicyRunner(OnPolicyRunner):
         warned_nonfinite_obs = False
         warned_nonfinite_actions = False
         warned_nonfinite_step = False
+        episode_timeout_rate: float | None = None
         for it in range(start_iter, tot_iter):
-            self._update_curriculum_for_iteration(it)
+            self._update_curriculum_for_iteration(it, timeout_rate=episode_timeout_rate)
             start = time.time()
             # Rollout
             with torch.inference_mode():
@@ -442,6 +477,7 @@ class MotionOnPolicyRunner(OnPolicyRunner):
             stop = time.time()
             learn_time = stop - start
             self.current_learning_iteration = it
+            episode_timeout_rate = _extract_episode_timeout_rate(ep_infos)
 
             if self.log_dir is not None and not self.disable_logs:
                 # Log information

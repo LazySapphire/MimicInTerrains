@@ -81,7 +81,7 @@ H_f(t) = H_f(t-dt) + gamma * (delta_h - H_f(t-dt))
   - **使用残差作为唯一高度偏置**更新参考轨迹高度。
   - 不再叠加 anchor 的投影地形高度，避免突变与二次偏置。
 - 环境 reset 时：
-  - 将 `z_terr_ref` 初始化为 anchor 投影地形高度，保证一致性。
+  - 将 `z_terr_ref` 初始化为本次重采样命令写入的地形高度（`_ground_height_current`），保证与当前 reset 地形一致。
   - 残差初始化为 `z_terr_ref - z_nom`。
 
 ## 3. 参数默认值
@@ -138,7 +138,7 @@ H_f(t) = H_f(t-dt) + gamma * (delta_h - H_f(t-dt))
    平面拟合高度使用 `MotionCommand._terrain_heights_at_xy()`，优先走 heightfield/缓存，再回退 raycast。
 
 2. **reset 一致性**  
-   reset 时需用 anchor 投影高度初始化 `z_terr_ref`，否则会出现高度突变。
+   reset 时应优先使用本次 `_resample_command()` 计算得到的地形高度初始化 `z_terr_ref`，避免读取未 `sim.forward()` 的机器人旧状态导致高度错位。
 
 3. **高度偏置互斥**  
    启用 `adapt_ref_height` 后，仅使用残差作为高度偏置，不再叠加 anchor 的投影高度。

@@ -40,4 +40,4 @@ python scripts/rsl_rl/train.py \
 --num_envs 4096 \
 --headless 
 
-# 训练, 0302(3)
+# 训练, 0303(1)

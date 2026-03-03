@@ -43,3 +43,18 @@
 - 修复方案：更换较早的稳定 checkpoint 或重新训练；建议训练保存前增加参数非有限检查
 - 结果验证：待复测
 - 备注：obs 全有限，normalizer 也未引入 NaN，问题集中在模型权重
+
+- 日期：2026-03-03
+- 任务/配置：G1 Rough（terrain reset + adapt_ref_height）
+- 触发场景：环境重置到新地形后，机器人初始高度沿用旧地形高度，快速触发高度跟踪终止
+- 日志摘要：大量 env 在 reset 后短时间内连续 termination，训练快速崩溃
+- 非法值位置：高度初始化链路（`MotionCommand.reset` / `_resample_command` / `_ground_height_current`）
+- 根因分析：
+  - `MotionCommand.reset()` 中先调用 `super().reset()`，导致 `_resample_command()` 可能使用上个 episode 残留的 `_height_residual_filtered`；
+  - 随后又用 `robot_anchor_pos_w` 估算 reset 高度，而该时刻可能尚未 `sim.forward()`，读取到旧状态，覆盖了新地形高度。
+- 修复方案：
+  - 在 `super().reset()` 前先清空 residual/valid，防止残留残差参与重采样；
+  - reset 初始化 `z_terr_ref` 改为使用本次 `_resample_command()` 已写入的 `_ground_height_current`；
+  - `adapt_ref_height` 下对 `valid=False` 环境补充按当前地形查询高度回退逻辑（`_resample_command` 与 `_update_ground_heights`）。
+- 结果验证：待复测
+- 备注：该问题属于 reset 时序与数据来源冲突，不是单纯 raycast 精度问题

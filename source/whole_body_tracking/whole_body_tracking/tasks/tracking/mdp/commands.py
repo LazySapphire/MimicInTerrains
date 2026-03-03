@@ -456,56 +456,40 @@ class MotionCommand(CommandTerm):
         self.metrics["error_joint_vel"] = torch.norm(self.joint_vel - self.robot_joint_vel, dim=-1)
 
     def reset(self, env_ids: Sequence[int] | None = None) -> dict[str, float]:
+        # 统一 env 索引，避免在 reset 期间混用 slice/tensor 导致状态不一致。
+        if env_ids is None:
+            env_ids_tensor = self._all_env_ids
+            env_ids_index: slice | torch.Tensor = slice(None)
+        else:
+            env_ids_tensor = torch.as_tensor(env_ids, dtype=torch.long, device=self.device)
+            env_ids_index = env_ids_tensor
+
+        # 先清理高度残差状态，防止 super().reset() 的 _resample_command 使用上个 episode 的残差。
+        self._height_residual_filtered[env_ids_index] = 0.0
+        self._height_residual_valid[env_ids_index] = False
+        self._terrain_ref_height[env_ids_index] = self.cfg.capture_point_nominal_terrain_height
+
         # 重置缓存，确保随机域下的质量数据不会串用。
-        extras = super().reset(env_ids)
+        extras = super().reset(env_ids_tensor)
         # 清理 heightmap 缓存，避免 reset 后复用旧数据。
         self._heightmap_cache = None
         self._heightmap_cache_step = -1
-        if env_ids is None:
-            env_ids = slice(None)
-        self._body_mass_valid[env_ids] = False
-        if env_ids == slice(None):
-            self._height_residual_filtered.zero_()
-            self._height_residual_valid.zero_()
-        else:
-            self._height_residual_filtered[env_ids] = 0.0
-            self._height_residual_valid[env_ids] = False
+        self._body_mass_valid[env_ids_index] = False
 
         if self.cfg.adapt_ref_height:
-            if env_ids == slice(None):
-                anchor_xy = self.robot_anchor_pos_w[:, :2]
-            else:
-                anchor_xy = self.robot_anchor_pos_w[env_ids, :2]
-            terrain_heights = self._terrain_heights_at_xy(anchor_xy)
-            if terrain_heights is None:
-                if env_ids == slice(None):
-                    terrain_heights = self._env.scene.env_origins[:, 2].clone()
-                else:
-                    terrain_heights = self._env.scene.env_origins[env_ids, 2].clone()
-            else:
-                misses = ~torch.isfinite(terrain_heights)
-                if misses.any():
-                    if env_ids == slice(None):
-                        fallback = self._env.scene.env_origins[:, 2]
-                    else:
-                        fallback = self._env.scene.env_origins[env_ids, 2]
-                    terrain_heights = terrain_heights.clone()
-                    terrain_heights[misses] = fallback[misses]
-            if env_ids == slice(None):
-                self._terrain_ref_height[:] = terrain_heights
-                self._height_residual_filtered[:] = terrain_heights - self.cfg.capture_point_nominal_terrain_height
-                self._height_residual_valid[:] = True
-            else:
-                self._terrain_ref_height[env_ids] = terrain_heights
-                self._height_residual_filtered[env_ids] = (
-                    terrain_heights - self.cfg.capture_point_nominal_terrain_height
-                )
-                self._height_residual_valid[env_ids] = True
+            # reset 后优先使用本次 _resample_command 已写入的地形高度，避免读取未 forward 的 robot 状态。
+            terrain_heights = self._ground_height_current[env_ids_index].clone()
+            misses = ~torch.isfinite(terrain_heights)
+            if misses.any():
+                fallback = self._env.scene.env_origins[env_ids_index, 2]
+                terrain_heights[misses] = fallback[misses]
+            self._terrain_ref_height[env_ids_index] = terrain_heights
+            self._height_residual_filtered[env_ids_index] = (
+                terrain_heights - self.cfg.capture_point_nominal_terrain_height
+            )
+            self._height_residual_valid[env_ids_index] = True
         else:
-            if env_ids == slice(None):
-                self._terrain_ref_height[:] = self.cfg.capture_point_nominal_terrain_height
-            else:
-                self._terrain_ref_height[env_ids] = self.cfg.capture_point_nominal_terrain_height
+            self._terrain_ref_height[env_ids_index] = self.cfg.capture_point_nominal_terrain_height
         return extras
 
     def _adaptive_sampling(self, env_ids: Sequence[int]):
@@ -592,6 +576,19 @@ class MotionCommand(CommandTerm):
             valid = self._height_residual_valid[env_ids_tensor]
             terrain_heights = torch.zeros_like(residual)
             terrain_heights[valid] = residual[valid]
+            invalid = ~valid
+            if invalid.any():
+                terrain_heights_invalid = self._terrain_heights_at_xy(root_pos[invalid, :2])
+                if terrain_heights_invalid is None:
+                    terrain_heights_invalid = self._env.scene.env_origins[env_ids_tensor[invalid], 2].clone()
+                else:
+                    misses = ~torch.isfinite(terrain_heights_invalid)
+                    if misses.any():
+                        terrain_heights_invalid = terrain_heights_invalid.clone()
+                        terrain_heights_invalid[misses] = self._env.scene.env_origins[env_ids_tensor[invalid], 2][
+                            misses
+                        ]
+                terrain_heights[invalid] = terrain_heights_invalid
         else:
             terrain_heights = self._terrain_heights_at_xy(root_pos[:, :2])
             if terrain_heights is None:
@@ -635,11 +632,28 @@ class MotionCommand(CommandTerm):
             if env_ids is None:
                 residual = self._height_residual_filtered
                 valid = self._height_residual_valid
+                query_xy = xy
+                query_env_ids = self._all_env_ids
             else:
                 residual = self._height_residual_filtered[env_ids]
                 valid = self._height_residual_valid[env_ids]
+                query_xy = xy
+                query_env_ids = torch.as_tensor(env_ids, dtype=torch.long, device=self.device)
             heights = torch.zeros_like(residual)
             heights[valid] = residual[valid]
+            invalid = ~valid
+            if invalid.any():
+                terrain_heights_invalid = self._terrain_heights_at_xy(query_xy[invalid])
+                if terrain_heights_invalid is None:
+                    terrain_heights_invalid = self._env.scene.env_origins[query_env_ids[invalid], 2].clone()
+                else:
+                    misses = ~torch.isfinite(terrain_heights_invalid)
+                    if misses.any():
+                        terrain_heights_invalid = terrain_heights_invalid.clone()
+                        terrain_heights_invalid[misses] = self._env.scene.env_origins[query_env_ids[invalid], 2][
+                            misses
+                        ]
+                heights[invalid] = terrain_heights_invalid
         else:
             heights = self._terrain_heights_at_xy(xy)
             if heights is None:
@@ -663,30 +677,75 @@ class MotionCommand(CommandTerm):
             self._ground_height_current[env_ids] = heights
 
     def _terrain_heights_at_xy(self, xy: torch.Tensor) -> torch.Tensor | None:
-        # 统一入口：根据配置选择 heightfield 或 raycast 获取地面高度。
+        # 统一入口：对给定 XY 查询地形高度，按 heightfield->cache->raycast 分层补全。
         mode = self.cfg.terrain_height_mode
         if mode == "none":
             return None
         terrain = self._env.scene.terrain
         if terrain is None:
             return None
+        if not torch.is_tensor(xy) or xy.numel() == 0:
+            return None
+        if xy.dim() == 1:
+            if xy.shape[0] < 2:
+                return None
+            xy = xy.unsqueeze(0)
+        elif xy.dim() != 2 or xy.shape[1] < 2:
+            return None
+        xy = xy[:, :2]
+
+        query_dtype = xy.dtype if xy.dtype.is_floating_point else torch.float32
+        all_heights = torch.full((xy.shape[0],), float("inf"), device=self.device, dtype=query_dtype)
+        finite_xy = torch.isfinite(xy).all(dim=1)
+        if not finite_xy.any():
+            return all_heights
+
+        valid_ids = finite_xy.nonzero(as_tuple=False).squeeze(-1)
+        valid_xy = xy[valid_ids]
+        local_heights = torch.full((valid_xy.shape[0],), float("inf"), device=self.device, dtype=query_dtype)
+        has_source = False
+
+        def _fill_from_source(source_heights: torch.Tensor | None) -> None:
+            nonlocal has_source, local_heights
+            source = self._normalize_query_heights(source_heights, valid_xy.shape[0], query_dtype)
+            if source is None:
+                return
+            has_source = True
+            missing = ~torch.isfinite(local_heights)
+            if not missing.any():
+                return
+            fillable = missing & torch.isfinite(source)
+            if fillable.any():
+                local_heights[fillable] = source[fillable]
 
         if mode in ("heightfield", "auto"):
-            heights = self._heightfield_heights_at_xy(terrain, xy)
-            if heights is not None:
-                return heights
-            heights = self._height_cache_at_xy(terrain, xy)
-            if heights is not None:
-                return heights
+            _fill_from_source(self._heightfield_heights_at_xy(terrain, valid_xy))
+            _fill_from_source(self._height_cache_at_xy(terrain, valid_xy))
             if mode == "heightfield":
-                return None
+                all_heights[valid_ids] = local_heights
+                return all_heights if has_source else None
 
-        if mode not in ("raycast", "auto"):
+        if mode in ("raycast", "auto"):
+            missing = ~torch.isfinite(local_heights)
+            if missing.any():
+                raycast_heights = self._raycast_heights_at_xy(valid_xy[missing])
+                raycast_heights = self._normalize_query_heights(raycast_heights, int(missing.sum().item()), query_dtype)
+                if raycast_heights is not None:
+                    has_source = True
+                    fillable = torch.isfinite(raycast_heights)
+                    if fillable.any():
+                        missing_ids = missing.nonzero(as_tuple=False).squeeze(-1)
+                        local_heights[missing_ids[fillable]] = raycast_heights[fillable]
+        elif mode not in ("heightfield", "auto"):
             return None
+
+        all_heights[valid_ids] = local_heights
+        return all_heights if has_source else None
+
+    def _raycast_heights_at_xy(self, xy: torch.Tensor) -> torch.Tensor | None:
         wp_mesh = self._get_terrain_warp_mesh()
         if wp_mesh is None:
             return None
-        # Cast rays downwards from above the terrain to find ground height.
         ray_starts = torch.zeros((xy.shape[0], 3), device=self.device)
         ray_starts[:, :2] = xy
         ray_starts[:, 2] = self.cfg.terrain_height_ray_start
@@ -721,6 +780,25 @@ class MotionCommand(CommandTerm):
                     self._heightfield_query_mode = mode
                     return heights
         return None
+
+    def _normalize_query_heights(
+        self,
+        heights: torch.Tensor | None,
+        expected_size: int,
+        dtype: torch.dtype,
+    ) -> torch.Tensor | None:
+        if heights is None:
+            return None
+        if not torch.is_tensor(heights):
+            heights = self._to_device_tensor(heights)
+        if heights is None:
+            return None
+        if heights.dim() != 1:
+            heights = heights.reshape(-1)
+        if heights.shape[0] != expected_size:
+            return None
+        heights = heights.to(device=self.device, dtype=dtype)
+        return heights
 
     def _call_heightfield_fn(self, fn, xy: torch.Tensor, mode: str | None) -> torch.Tensor | None:
         # 根据目标函数的输入类型，转换为 torch/cpu/numpy 再调用。

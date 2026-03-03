@@ -63,20 +63,21 @@ terrain_height_cache_resolution: float | None = 0.05
 
 1. **heightfield**（优先级最高）  
    - 通过 `terrain.get_height_at_xy / get_heights_at_xy / get_height` 等接口获取高度。
-   - 若接口存在并成功返回，则直接使用。
+   - 若返回中包含 NaN/Inf，仅使用其中有限值，其余点进入后续路径补全。
 
 2. **height cache（静态缓存）**  
-   - 在 `auto/heightfield` 模式下，如果 heightfield 不可用，则使用缓存。
+   - 在 `auto/heightfield` 模式下，如果 heightfield 不可用或仅部分可用，则使用缓存补全。
    - 缓存首次建立时通过 raycast 生成整张高度图，以后查询采用双线性插值。
 
 3. **raycast（回退）**  
-   - heightfield 与缓存不可用时使用。
-   - 对每个查询点发射射线，取与 mesh 的最近交点高度。
+   - 在 `auto/raycast` 下作为最后一层补全。
+   - 对仍未获得高度的查询点发射射线，取与 mesh 的最近交点高度。
 
 4. **none**  
    - 直接返回 None（不做高度修正）。
 
 补充：任何 **NaN/Inf** 的高度返回都会被当作 miss 处理，回退到 `env_origins` 或 anchor 高度。
+补充：若输入 XY 含 NaN/Inf，该点会直接视为 miss（返回 `inf`），由上层统一回退。
 
 ## 5. 高度缓存（HeightCache）
 
@@ -98,7 +99,8 @@ class HeightCache:
 - 分辨率越小精度越高，但内存与构建耗时越大。
 - 若坐标超出缓存覆盖范围，返回 `inf`，上层会用 env 原点高度兜底。
 - 若缓存中出现 NaN（通常来自 raycast），上层会将其视为 miss 并回退。
- - 缓存构建优先使用 heightfield 查询（若地形提供），否则回退到 raycast 构建。
+- 缓存构建优先使用 heightfield 查询（若地形提供），缺失点再用 raycast 补全。
+- 缓存双线性插值支持边界点（`ix == size-1`）查询，边界点不会被误判越界。
 
 ## 6. 关键函数与接口位置
 

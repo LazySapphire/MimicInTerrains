@@ -115,33 +115,34 @@ def query_height_cache(cache: dict[str, torch.Tensor | float | int], xy: torch.T
 
     ix = (xy[:, 0] - min_x) * inv_res
     iy = (xy[:, 1] - min_y) * inv_res
-    x0 = torch.floor(ix).long()
-    y0 = torch.floor(iy).long()
-    x1 = x0 + 1
-    y1 = y0 + 1
+    max_ix = float(size_x - 1)
+    max_iy = float(size_y - 1)
+    finite = torch.isfinite(ix) & torch.isfinite(iy)
+    valid = finite & (ix >= 0.0) & (iy >= 0.0) & (ix <= max_ix) & (iy <= max_iy)
 
-    valid = (x0 >= 0) & (y0 >= 0) & (x1 < size_x) & (y1 < size_y)
+    h = torch.full((xy.shape[0],), float("inf"), device=xy.device, dtype=heights.dtype)
     if not torch.any(valid):
-        return torch.full((xy.shape[0],), float("inf"), device=xy.device)
+        return h
 
-    x0c = x0.clamp(0, size_x - 1)
-    x1c = x1.clamp(0, size_x - 1)
-    y0c = y0.clamp(0, size_y - 1)
-    y1c = y1.clamp(0, size_y - 1)
+    valid_ids = valid.nonzero(as_tuple=False).squeeze(-1)
+    vix = ix[valid_ids]
+    viy = iy[valid_ids]
 
-    h00 = heights[y0c, x0c]
-    h10 = heights[y0c, x1c]
-    h01 = heights[y1c, x0c]
-    h11 = heights[y1c, x1c]
+    x0 = torch.floor(vix).long().clamp(0, size_x - 1)
+    y0 = torch.floor(viy).long().clamp(0, size_y - 1)
+    x1 = (x0 + 1).clamp(0, size_x - 1)
+    y1 = (y0 + 1).clamp(0, size_y - 1)
 
-    wx = (ix - x0.to(ix.dtype)).clamp(0.0, 1.0)
-    wy = (iy - y0.to(iy.dtype)).clamp(0.0, 1.0)
+    h00 = heights[y0, x0]
+    h10 = heights[y0, x1]
+    h01 = heights[y1, x0]
+    h11 = heights[y1, x1]
+
+    wx = (vix - x0.to(vix.dtype)).clamp(0.0, 1.0)
+    wy = (viy - y0.to(viy.dtype)).clamp(0.0, 1.0)
     h0 = h00 * (1.0 - wx) + h10 * wx
     h1 = h01 * (1.0 - wx) + h11 * wx
-    h = h0 * (1.0 - wy) + h1 * wy
-
-    h = h.clone()
-    h[~valid] = float("inf")
+    h[valid_ids] = h0 * (1.0 - wy) + h1 * wy
     return h
 
 
@@ -224,8 +225,7 @@ class HeightCache:
         grid_y, grid_x = torch.meshgrid(ys, xs, indexing="ij")
         grid_xy = torch.stack([grid_x.reshape(-1), grid_y.reshape(-1)], dim=-1)
 
-        heights = torch.empty(grid_xy.shape[0], device=self._device)
-        used_heightfield = False
+        heights = torch.full((grid_xy.shape[0],), float("inf"), device=self._device)
         if heightfield_query_fn is not None:
             try:
                 hf_heights = heightfield_query_fn(grid_xy)
@@ -235,22 +235,37 @@ class HeightCache:
                 if hf_heights.dim() != 1:
                     hf_heights = hf_heights.view(-1)
                 if hf_heights.shape[0] == grid_xy.shape[0]:
-                    heights[:] = hf_heights.to(self._device)
-                    used_heightfield = True
+                    hf_heights = hf_heights.to(self._device)
+                    finite = torch.isfinite(hf_heights)
+                    if finite.any():
+                        heights[finite] = hf_heights[finite]
 
-        if not used_heightfield:
+        missing = ~torch.isfinite(heights)
+        if missing.any():
             mesh = get_mesh_fn()
             if mesh is None:
-                return False
-            for start in range(0, grid_xy.shape[0], self._chunk_size):
-                end = min(start + self._chunk_size, grid_xy.shape[0])
-                ray_starts = torch.zeros((end - start, 3), device=self._device)
-                ray_starts[:, :2] = grid_xy[start:end]
-                ray_starts[:, 2] = self._ray_start
-                ray_dirs = torch.zeros_like(ray_starts)
-                ray_dirs[:, 2] = -1.0
-                ray_hits = raycast_fn(ray_starts, ray_dirs, mesh)[0]
-                heights[start:end] = ray_hits[:, 2]
+                if not torch.isfinite(heights).any():
+                    return False
+            else:
+                missing_ids = missing.nonzero(as_tuple=False).squeeze(-1)
+                for start in range(0, missing_ids.shape[0], self._chunk_size):
+                    end = min(start + self._chunk_size, missing_ids.shape[0])
+                    chunk_ids = missing_ids[start:end]
+                    chunk_xy = grid_xy[chunk_ids]
+                    ray_starts = torch.zeros((chunk_xy.shape[0], 3), device=self._device)
+                    ray_starts[:, :2] = chunk_xy
+                    ray_starts[:, 2] = self._ray_start
+                    ray_dirs = torch.zeros_like(ray_starts)
+                    ray_dirs[:, 2] = -1.0
+                    ray_hits = raycast_fn(ray_starts, ray_dirs, mesh)[0]
+                    heights[chunk_ids] = ray_hits[:, 2]
+
+        nonfinite = ~torch.isfinite(heights)
+        if nonfinite.any():
+            heights[nonfinite] = float("inf")
+
+        if not torch.isfinite(heights).any():
+            return False
 
         heights = heights.view(len(ys), len(xs))
         self._cache = {

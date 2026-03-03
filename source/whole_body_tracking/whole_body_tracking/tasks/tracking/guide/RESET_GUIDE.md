@@ -27,15 +27,16 @@
 
 ## 3.1 课程地形机制（Curriculum）
 - 训练开始只开放最低等级（level=0）。
-- 每进行 `2500` 次 learning iteration，允许的最大地形等级 +1。
-- 在 iteration 达到 `17500` 后（8 个等级），所有等级开放。
+- 当 `Episode_Termination/time_out > 0.5` 且最近 `500` 个 learning iteration 内未升级时，地形等级 +1。
+- 升级不再由固定迭代间隔直接触发，而是由训练表现 + 冷却窗口共同决定。
 - reset 时仅在已开放等级范围内随机采样非平面地形。
-- 课程等级变化会打印日志（含 learning iteration 与新等级）。
+- 课程等级变化会打印日志（learning iteration、新等级、time_out 值、cooldown）。
 
 实现位置：
 - 课程项配置：`source/whole_body_tracking/whole_body_tracking/tasks/tracking/tracking_env_cfg.py`
 - 课程逻辑：`source/whole_body_tracking/whole_body_tracking/tasks/tracking/mdp/curriculums.py`
-- 依赖训练脚本注入 `num_steps_per_env`（用于由步数换算 learning iteration）：`scripts/rsl_rl/train.py`
+- 依赖训练器每个 iteration 注入 `learning_iteration` 与最近 episode 的 `Episode_Termination/time_out`：
+  - `source/whole_body_tracking/whole_body_tracking/utils/my_on_policy_runner.py`
 
 ## 4. 重置参考动作帧（Motion Time Step）
 `MotionCommand.reset()` 会触发命令重采样：
@@ -64,3 +65,4 @@
 - 课程升级由训练循环驱动（按 learning iteration 触发），与环境是否 reset 无关。
 - 若使用非标准训练入口，请确保设置 `env.learning_iteration` 并调用 `curriculum_manager.compute()`，否则课程不会推进。
 - 若地形配置中不包含 `"flat"` 子地形，非平面随机化会将所有环境视为非平面处理。
+- `adapt_ref_height` 场景下，reset 初始化高度必须基于本次重采样结果，不能依赖 reset 当下的 `robot.data`（该时刻可能尚未 `sim.forward()`，仍是旧地形状态）。
