@@ -95,8 +95,11 @@ class Config:
     depth_render_scale: int = 2
     depth_window_scale: int = 16
 
-    # 仿真时间与默认姿态
+    # 仿真时间与控制频率
+    # sim_timestep=0.005 -> 200Hz 仿真
+    # decimation=4 -> 50Hz 控制/动作更新
     sim_timestep: float = 0.005
+    decimation: int = 4
     init_base_pos: tuple[float, float, float] = (0.0, 0.0, 0.793)
     init_base_quat: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
     init_qpos_overrides: tuple[tuple[int, float], ...] = (
@@ -107,8 +110,13 @@ class Config:
     )
 
     # 动作文件播放
-    motion_fps: float = 60.0
-    default_motion_path: Path | None = None
+    motion_fps: float = 50.0
+    default_motion_path: str | None = "dataset/ref_motion/dance1_subject2.npz"
+    default_policy_path: str | None = "sim2sim/models/0228_depth_flat.onnx"
+    policy_use_pd: bool = True
+    policy_kp_scale: float = 1.0
+    policy_kd_scale: float = 1.0
+    policy_torque_limit_scale: float = 1.0
     mj2lab = [
         0, 6, 12,
         1, 7, 13,
@@ -122,7 +130,7 @@ class Config:
                   21, 28
     ]
 
-    # CLI 默认参数
+    # Demo 固定运行参数
     default_terrain: str = "floor"
     default_stair_base_z: float = 1e-3
     default_stair_samples_per_step: int = 32

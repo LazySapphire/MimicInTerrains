@@ -9,7 +9,6 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 
-import argparse
 import time
 
 from typing import Any, cast
@@ -20,9 +19,10 @@ mujoco = cast(Any, _mujoco)
 import numpy as np
 
 from sim2sim.config import CONFIG, DepthCameraCfg, DotConfig
-from sim2sim.depth_viewer import DepthWindow, normalize_depth
+from sim2sim.control import OnnxPolicyRunner
 from sim2sim.motion import load_motion
-from sim2sim.terrains import build_model
+from sim2sim.terrain import build_model
+from sim2sim.vision import DepthWindow, normalize_depth
 
 
 def update_ground_dots(
@@ -39,7 +39,6 @@ def update_ground_dots(
     rgba: np.ndarray,
     near_rgba: np.ndarray,
     far_rgba: np.ndarray,
-    clear: bool,
     geomgroup: np.ndarray,
 ) -> None:
     """从相机视角发射射线，并在地面几何体上绘制可视化圆点。"""
@@ -115,9 +114,6 @@ def update_ground_dots(
         & np.isin(geomid, ground_geom_ids)
     )
     if not np.any(hit_mask):
-        if clear:
-            with viewer.lock():
-                scn.ngeom = 0
         return
 
     points = cam_pos + dirs_world[hit_mask] * dist[hit_mask, None]
@@ -125,8 +121,6 @@ def update_ground_dots(
 
     with viewer.lock():
         # 根据距离范围选择颜色：正常/近/远。
-        if clear:
-            scn.ngeom = 0
         mat = np.eye(3, dtype=np.float64).reshape(9)
         size = np.array([cfg.radius, 0.0, 0.0], dtype=np.float64)
         for pos, ray_dist in zip(points, hit_dist):
@@ -158,37 +152,16 @@ def _crop_depth_to_rays(depth: np.ndarray) -> np.ndarray:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Sim2Sim demo")
-    parser.add_argument(
-        "--terrain",
-        choices=("floor", "stair"),
-        default=CONFIG.default_terrain,
-        help="Choose terrain type.",
-    )
-    parser.add_argument(
-        "--stair-base-z",
-        type=float,
-        default=CONFIG.default_stair_base_z,
-        help="Base height offset for stair terrain (helps avoid z-fighting at z=0).",
-    )
-    parser.add_argument(
-        "--stair-samples-per-step",
-        type=int,
-        default=CONFIG.default_stair_samples_per_step,
-        help="Heightfield resolution per step depth; higher looks closer to vertical.",
-    )
-    parser.add_argument(
-        "--motion",
-        type=str,
-        default=None,
-        help="Optional motion npz file path; if missing, keep default pose.",
-    )
-    args = parser.parse_args()
-
     cfg = CONFIG
     dot_cfg = cfg.dot_cfg
+    decimation = max(1, int(cfg.decimation))
 
-    model = build_model(args.terrain, cfg, args.stair_base_z, args.stair_samples_per_step)
+    model = build_model(
+        cfg.default_terrain,
+        cfg,
+        cfg.default_stair_base_z,
+        cfg.default_stair_samples_per_step,
+    )
     model.opt.timestep = cfg.sim_timestep
     data = mujoco.MjData(model)
     # 将机器人放在地面上方，避免初始化时与地形穿插。
@@ -236,43 +209,128 @@ def main() -> None:
 
     # 动作数据：未指定或文件不存在时保持默认姿态。
     motion = None
-    if args.motion:
-        motion_path = Path(args.motion)
+    if cfg.default_motion_path:
+        motion_path = Path(cfg.default_motion_path)
+        if not motion_path.is_absolute():
+            motion_path = cfg.repo_root / motion_path
         if motion_path.is_file():
             motion = load_motion(motion_path, fps=cfg.motion_fps)
+
+    policy = None
+    if motion is not None and cfg.default_policy_path:
+        policy_path = Path(cfg.default_policy_path)
+        if not policy_path.is_absolute():
+            policy_path = cfg.repo_root / policy_path
+        if policy_path.is_file():
+            try:
+                policy = OnnxPolicyRunner(policy_path, model, data, motion, cfg)
+                print(f"[sim2sim] policy loaded: {policy_path}")
+            except Exception as exc:
+                policy = None
+                print(f"[sim2sim] policy disabled: {exc}")
+    policy_pd_mode = policy is not None and bool(cfg.policy_use_pd)
+    if policy_pd_mode:
+        print("[sim2sim] control mode: policy + PD")
+    else:
+        print("[sim2sim] control mode: motion replay")
 
     try:
         with mujoco_viewer.launch_passive(model, data) as viewer:
             step = 0
-            start_time = time.time()
+            current_frame_index = 0
+            last_action = np.zeros(policy.num_actions, dtype=np.float32) if policy is not None else None
+            target_joint_pos_lab = (
+                policy.action_to_target_joint_pos(last_action).astype(np.float32, copy=False)
+                if policy is not None and last_action is not None
+                else None
+            )
+            if policy_pd_mode:
+                assert policy is not None and target_joint_pos_lab is not None
+                policy.initialize_state_from_motion(data, frame_index=0, joint_pos_lab=target_joint_pos_lab)
+                data.qfrc_applied[:] = 0.0
+                mujoco.mj_forward(model, data)
 
             while viewer.is_running():
+                loop_start = time.perf_counter()
+
+                if motion is not None and step % decimation == 0:
+                    current_frame_index = (step // decimation) % motion.num_frames
+
                 if motion is None:
                     data.qpos[:] = default_qpos
                     data.qvel[:] = 0.0
+                    data.qfrc_applied[:] = 0.0
+                    mujoco.mj_forward(model, data)
+                    if step % decimation == 0:
+                        renderer.update_scene(data, camera=head_cam.name)
+                        depth_head = _crop_depth_to_rays(renderer.render())
+                        renderer.update_scene(data, camera=back_cam.name)
+                        depth_back = _crop_depth_to_rays(renderer.render())
+                        head_window.submit(normalize_depth(depth_head, head_cam.depth_min, head_cam.depth_max))
+                        back_window.submit(normalize_depth(depth_back, back_cam.depth_min, back_cam.depth_max))
                 else:
-                    sim_time = step * model.opt.timestep
-                    frame_index = motion.frame_index(sim_time)
-                    motion.apply_to_mjdata(
-                        model=model,
-                        data=data,
-                        mj2lab=cfg.mj2lab,
-                        frame_index=frame_index,
-                        default_qpos=default_qpos,
-                    )
-                mujoco.mj_forward(model, data)
+                    if not policy_pd_mode:
+                        motion.apply_to_mjdata(
+                            model=model,
+                            data=data,
+                            mj2lab=cfg.mj2lab,
+                            frame_index=current_frame_index,
+                            default_qpos=default_qpos,
+                        )
+                        data.qfrc_applied[:] = 0.0
+                        mujoco.mj_forward(model, data)
+                        if step % decimation == 0:
+                            renderer.update_scene(data, camera=head_cam.name)
+                            depth_head = _crop_depth_to_rays(renderer.render())
+                            renderer.update_scene(data, camera=back_cam.name)
+                            depth_back = _crop_depth_to_rays(renderer.render())
+                            head_window.submit(
+                                normalize_depth(depth_head, head_cam.depth_min, head_cam.depth_max)
+                            )
+                            back_window.submit(
+                                normalize_depth(depth_back, back_cam.depth_min, back_cam.depth_max)
+                            )
+                    else:
+                        assert policy is not None
+                        if step % decimation == 0:
+                            renderer.update_scene(data, camera=head_cam.name)
+                            depth_head = _crop_depth_to_rays(renderer.render())
+                            renderer.update_scene(data, camera=back_cam.name)
+                            depth_back = _crop_depth_to_rays(renderer.render())
+                            depth_head_norm = normalize_depth(depth_head, head_cam.depth_min, head_cam.depth_max)
+                            depth_back_norm = normalize_depth(depth_back, back_cam.depth_min, back_cam.depth_max)
+                            head_window.submit(depth_head_norm)
+                            back_window.submit(depth_back_norm)
 
-                if step % 2 == 0:
-                    renderer.update_scene(data, camera=head_cam.name)
-                    depth_head = _crop_depth_to_rays(renderer.render())
-                    renderer.update_scene(data, camera=back_cam.name)
-                    depth_back = _crop_depth_to_rays(renderer.render())
-                    head_window.submit(
-                        normalize_depth(depth_head, head_cam.depth_min, head_cam.depth_max)
-                    )
-                    back_window.submit(
-                        normalize_depth(depth_back, back_cam.depth_min, back_cam.depth_max)
-                    )
+                            assert last_action is not None
+                            obs = policy.build_obs(
+                                data=data,
+                                frame_index=current_frame_index,
+                                depth_head_norm=depth_head_norm,
+                                depth_back_norm=depth_back_norm,
+                                last_action=last_action,
+                            )
+                            action = policy.infer_action(obs)
+                            last_action = action
+                            target_joint_pos_lab = policy.action_to_target_joint_pos(action)
+
+                        assert target_joint_pos_lab is not None
+                        tau = policy.compute_pd_torque(
+                            data=data,
+                            target_joint_pos_lab=target_joint_pos_lab,
+                            kp_scale=cfg.policy_kp_scale,
+                            kd_scale=cfg.policy_kd_scale,
+                            torque_limit_scale=cfg.policy_torque_limit_scale,
+                        )
+                        data.qfrc_applied[:] = 0.0
+                        data.qfrc_applied[policy.joint_qvel_idx] = tau.astype(np.float64, copy=False)
+                        mujoco.mj_step(model, data)
+
+                # 每帧统一清空一次装饰几何体，避免“某一路相机没命中就清空全部”造成闪烁/消失。
+                scn = viewer.user_scn
+                if scn is not None:
+                    with viewer.lock():
+                        scn.ngeom = 0
 
                 update_ground_dots(
                     viewer,
@@ -288,7 +346,6 @@ def main() -> None:
                     head_rgba,
                     near_rgba,
                     far_rgba,
-                    True,   # 第一组射线先清空场景，再绘制。
                     geomgroup,
                 )
                 update_ground_dots(
@@ -305,15 +362,15 @@ def main() -> None:
                     back_rgba,
                     near_rgba,
                     far_rgba,
-                    False,
                     geomgroup,
                 )
 
                 viewer.sync()
 
                 step += 1
-                target = start_time + step * model.opt.timestep
-                delay = target - time.time()
+                # 非追赶式节流：单步超时后不“追帧”，避免视觉上突然加速。
+                elapsed = time.perf_counter() - loop_start
+                delay = model.opt.timestep - elapsed
                 if delay > 0:
                     time.sleep(delay)
     finally:
