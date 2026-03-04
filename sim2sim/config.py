@@ -59,6 +59,7 @@ class Config:
     camera_parent_body: str = "torso_link"
     floor_geom_name: str = "floor"
     stair_hfield_name: str = "floor_hfield"
+    stair_geom_prefix: str = "stair_"
     floor_disable_z: float = -10.0
 
     # 相机配置
@@ -112,7 +113,8 @@ class Config:
     # 动作文件播放
     motion_fps: float = 50.0
     default_motion_path: str | None = "dataset/ref_motion/dance1_subject2.npz"
-    default_policy_path: str | None = "sim2sim/models/0228_depth_flat.onnx"
+    # default_policy_path: str | None = "sim2sim/models/0228_depth_flat.onnx"
+    default_policy_path: str | None = "sim2sim/models/0303_depth_stair_37.onnx"
     policy_use_pd: bool = True
     policy_kp_scale: float = 1.0
     policy_kd_scale: float = 1.0
@@ -131,9 +133,29 @@ class Config:
     ]
 
     # Demo 固定运行参数
-    default_terrain: str = "floor"
+    default_terrain: str = "stair"  # ["floor", "stair"]
     default_stair_base_z: float = 1e-3
+    # 兼容旧接口保留；box 阶梯模式下该参数不再参与地形构建。
     default_stair_samples_per_step: int = 32
+    # box 阶梯几何参数（参考 sim2sim/terrain/stair.xml）。
+    stair_num_rings: int = 5
+    stair_inner_size: float = 1.5
+    stair_step_depth: float = 1.0
+    stair_step_height: float = 0.15
+    stair_use_center_block: bool = False
+    stair_center_height: float = 0.15
+    # stair 模式下，覆盖 foot-floor pair 的接触参数。
+    stair_pair_condim: int = 4
+    stair_pair_solref: tuple[float, float] = (0.01, 1.0)
+    stair_pair_solimp: tuple[float, float, float, float, float] = (0.9, 0.95, 0.001, 0.5, 2.0)
+    stair_pair_margin: float = 0.0
+    # stair 模式下，覆盖 floor 与 box 台阶 geom 的接触参数。
+    stair_floor_solref: tuple[float, float] = (0.02, 1.0)
+    stair_floor_solimp: tuple[float, float, float, float, float] = (0.9, 0.95, 0.001, 0.5, 2.0)
+    stair_floor_margin: float = 0.0
+    # stair 模式下提升求解器迭代，减少粗糙接触下的数值振荡。
+    stair_solver_iterations: int = 100
+    stair_solver_ls_iterations: int = 50
 
 
 CONFIG = Config()

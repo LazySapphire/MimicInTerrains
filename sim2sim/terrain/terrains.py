@@ -1,13 +1,9 @@
 from __future__ import annotations
 
-import tempfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Iterable, Any, cast
+from typing import Any, Iterable, cast
 
-import cv2
-import numpy as np
 import mujoco as _mujoco  # type: ignore
 
 from sim2sim.config import Config, DepthCameraCfg
@@ -17,145 +13,164 @@ mujoco = cast(Any, _mujoco)
 
 @dataclass(frozen=True)
 class StairConfig:
-    """阶梯地形参数（用于生成 HField）。"""
+    """box 阶梯地形参数（参考 sim2sim/terrain/stair.xml）。"""
 
-    num_rings: int = 6
-    step_height: float = 0.075
-    step_depth: float = 0.5
+    num_rings: int = 5
+    step_height: float = 0.15
+    step_depth: float = 1.0
     inner_size: float = 1.5
-    hfield_nrow: int = 0
-    hfield_ncol: int = 0
-    hfield_samples_per_step: int = 32
+    use_center_block: bool = False
+    center_height: float = 0.15
     center_x: float = 0.0
     center_y: float = 0.0
     base_z: float = 0.0
-    rgba: tuple[float, float, float, float] = (0.2, 0.2, 0.2, 1.0)
+    center_rgba: tuple[float, float, float, float] = (0.20, 0.50, 0.90, 1.0)
+    ring_rgba: tuple[tuple[float, float, float, float], ...] = (
+        (0.86, 0.42, 0.24, 1.0),
+        (0.82, 0.46, 0.24, 1.0),
+        (0.78, 0.50, 0.24, 1.0),
+        (0.74, 0.54, 0.24, 1.0),
+        (0.70, 0.58, 0.24, 1.0),
+    )
+    geom_name_prefix: str = "stair"
 
 
 class StairTerrain:
-    """使用 MuJoCo HField 生成同心阶梯地形。"""
-
-    HFIELD_NAME = "stair_hfield"
-    GEOM_NAME = "stair_hfield"
+    """使用 box 几何体生成同心环形阶梯地形。"""
 
     def __init__(self, cfg: StairConfig):
         self.cfg = cfg
 
-    def add_to_root(self, root: ET.Element) -> None:
-        """向 MJCF 根节点插入 hfield 资产和对应的地形几何体。"""
-        asset = root.find("asset")
-        if asset is None:
-            asset = ET.SubElement(root, "asset")
+    def _rgba_str(self, rgba: tuple[float, float, float, float]) -> str:
+        return " ".join(str(v) for v in rgba)
 
-        # 移除旧的 hfield 资产，避免重复定义。
-        for hfield in list(asset.findall("hfield")):
-            if hfield.get("name") == self.HFIELD_NAME:
-                asset.remove(hfield)
-
-        worldbodies = root.findall("worldbody")
-        if not worldbodies:
-            raise ValueError("No <worldbody> found in MJCF.")
-        worldbody = worldbodies[-1]
-
-        # 移除旧的地形 geom，避免重复叠加。
-        for geom in list(worldbody.findall("geom")):
-            if geom.get("name") == self.GEOM_NAME:
-                worldbody.remove(geom)
-
-        data, size, nrow, ncol = self._build_hfield_data()
-        hfield = ET.SubElement(
-            asset,
-            "hfield",
-            {
-                "name": self.HFIELD_NAME,
-                "nrow": str(nrow),
-                "ncol": str(ncol),
-                "size": size,
-            },
-        )
-        hfield.text = data
-
-        # 通过 hfield geom 将高度场加入世界。
+    def _add_box(
+        self,
+        worldbody: ET.Element,
+        name: str,
+        pos: tuple[float, float, float],
+        size: tuple[float, float, float],
+        rgba: tuple[float, float, float, float],
+    ) -> None:
         ET.SubElement(
             worldbody,
             "geom",
             {
-                "name": self.GEOM_NAME,
-                "type": "hfield",
-                "hfield": self.HFIELD_NAME,
-                "pos": f"{self.cfg.center_x:.6f} {self.cfg.center_y:.6f} 0",
-                "rgba": f"{self.cfg.rgba[0]} {self.cfg.rgba[1]} "
-                f"{self.cfg.rgba[2]} {self.cfg.rgba[3]}",
+                "name": name,
+                "type": "box",
+                "pos": _vec_str(pos),
+                "size": _vec_str(size),
+                "rgba": self._rgba_str(rgba),
                 "contype": "1",
                 "conaffinity": "1",
             },
         )
 
-    def _build_hfield_data(self) -> tuple[str, str, int, int]:
-        """构建 hfield 的高度数据与 size 参数。"""
-        total_size = self.cfg.inner_size + 2.0 * self.cfg.num_rings * self.cfg.step_depth
-        # 若未显式指定 nrow/ncol，则根据台阶深度和采样密度推导。
-        if self.cfg.hfield_nrow > 1 and self.cfg.hfield_ncol > 1:
-            nrow = int(self.cfg.hfield_nrow)
-            ncol = int(self.cfg.hfield_ncol)
-        else:
-            samples_per_step = max(4, int(self.cfg.hfield_samples_per_step))
-            step_depth = max(1e-6, float(self.cfg.step_depth))
-            cell_size = step_depth / samples_per_step
-            n = max(2, int(round(total_size / cell_size)) + 1)
-            nrow = n
-            ncol = n
+    def add_to_root(self, root: ET.Element) -> tuple[str, ...]:
+        """向 MJCF worldbody 注入 box 阶梯，并返回注入的 geom 名称。"""
+        worldbodies = root.findall("worldbody")
+        if not worldbodies:
+            raise ValueError("No <worldbody> found in MJCF.")
+        worldbody = worldbodies[-1]
 
-        half_extent = 0.5 * total_size
-        z0 = self.cfg.base_z
-        z1 = self.cfg.step_height * self.cfg.num_rings
-        if z1 <= 0.0:
-            z1 = 1.0
-        # size 的 base 参数必须为正值，避免 MuJoCo 报错。
-        base_param = z0 if z0 > 0.0 else 1e-6
+        prefix = self.cfg.geom_name_prefix
+        for geom in list(worldbody.findall("geom")):
+            name = geom.get("name") or ""
+            if name.startswith(f"{prefix}_"):
+                worldbody.remove(geom)
 
-        dy = (2.0 * half_extent) / (nrow - 1)
-        dx = (2.0 * half_extent) / (ncol - 1)
+        names: list[str] = []
 
-        values: list[str] = []
-        for i in range(nrow):
-            y = self.cfg.center_y - half_extent + i * dy
-            for j in range(ncol):
-                x = self.cfg.center_x - half_extent + j * dx
-                height = self.height_at(x, y)
-                # MuJoCo hfield 使用 0..1 归一化高度值。
-                value = (height - z0) / z1
-                if value < 0.0:
-                    value = 0.0
-                elif value > 1.0:
-                    value = 1.0
-                values.append(f"{value:.6f}")
+        inner_half = max(1.0e-6, 0.5 * float(self.cfg.inner_size))
+        center_height = float(self.cfg.center_height) if self.cfg.use_center_block else 0.0
+        if self.cfg.use_center_block:
+            center_half_z = max(1.0e-6, 0.5 * center_height)
+            center_name = f"{prefix}_center_block"
+            self._add_box(
+                worldbody,
+                center_name,
+                (
+                    float(self.cfg.center_x),
+                    float(self.cfg.center_y),
+                    float(self.cfg.base_z) + center_half_z,
+                ),
+                (inner_half, inner_half, center_half_z),
+                self.cfg.center_rgba,
+            )
+            names.append(center_name)
 
-        # MuJoCo hfield size: size_x size_y size_z base
-        # size_x/size_y 是半尺寸，size_z 是最大高度缩放。
-        size = f"{half_extent:.6f} {half_extent:.6f} {z1:.6f} {base_param:.6f}"
-        return " ".join(values), size, nrow, ncol
+        for ring in range(1, max(1, int(self.cfg.num_rings)) + 1):
+            prev_half = inner_half + (ring - 1) * float(self.cfg.step_depth)
+            outer_half = inner_half + ring * float(self.cfg.step_depth)
+            strip_half = 0.5 * float(self.cfg.step_depth)
 
-    def height_at(self, x: float, y: float) -> float:
-        """给定 (x, y) 返回阶梯地形的真实高度。"""
-        dx = abs(x - self.cfg.center_x)
-        dy = abs(y - self.cfg.center_y)
-        half = self.cfg.inner_size * 0.5
-        if max(dx, dy) <= half:
-            return self.cfg.base_z
-        ring = int((max(dx, dy) - half) // self.cfg.step_depth) + 1
-        if ring > self.cfg.num_rings:
-            ring = self.cfg.num_rings
-        return self.cfg.base_z + ring * self.cfg.step_height
+            # 让每一圈 box 都从 base_z 起始，顶面形成阶梯递增。
+            ring_top = center_height + ring * float(self.cfg.step_height)
+            ring_half_z = max(1.0e-6, 0.5 * ring_top)
+            z_center = float(self.cfg.base_z) + ring_half_z
+
+            color_idx = min(ring - 1, len(self.cfg.ring_rgba) - 1)
+            color = self.cfg.ring_rgba[color_idx]
+
+            top_name = f"{prefix}_ring{ring}_top"
+            bottom_name = f"{prefix}_ring{ring}_bottom"
+            left_name = f"{prefix}_ring{ring}_left"
+            right_name = f"{prefix}_ring{ring}_right"
+
+            self._add_box(
+                worldbody,
+                top_name,
+                (
+                    float(self.cfg.center_x),
+                    float(self.cfg.center_y) + prev_half + strip_half,
+                    z_center,
+                ),
+                (outer_half, strip_half, ring_half_z),
+                color,
+            )
+            self._add_box(
+                worldbody,
+                bottom_name,
+                (
+                    float(self.cfg.center_x),
+                    float(self.cfg.center_y) - prev_half - strip_half,
+                    z_center,
+                ),
+                (outer_half, strip_half, ring_half_z),
+                color,
+            )
+            self._add_box(
+                worldbody,
+                left_name,
+                (
+                    float(self.cfg.center_x) - prev_half - strip_half,
+                    float(self.cfg.center_y),
+                    z_center,
+                ),
+                (strip_half, prev_half, ring_half_z),
+                color,
+            )
+            self._add_box(
+                worldbody,
+                right_name,
+                (
+                    float(self.cfg.center_x) + prev_half + strip_half,
+                    float(self.cfg.center_y),
+                    z_center,
+                ),
+                (strip_half, prev_half, ring_half_z),
+                color,
+            )
+            names.extend((top_name, bottom_name, left_name, right_name))
+
+        return tuple(names)
 
 
 def _vec_str(values: tuple[float, ...]) -> str:
-    # 将数值元组格式化为 MJCF 需要的空格分隔字符串。
     return " ".join(str(v) for v in values)
 
 
 def _add_camera(body: ET.Element, cfg: DepthCameraCfg) -> None:
-    # 删除同名相机后重新插入，确保参数一致。
     for cam in list(body.findall("camera")):
         if cam.get("name") == cfg.name:
             body.remove(cam)
@@ -175,7 +190,6 @@ def _add_camera(body: ET.Element, cfg: DepthCameraCfg) -> None:
 
 
 def _insert_cameras(root: ET.Element, cfg: Config, cameras: Iterable[DepthCameraCfg]) -> None:
-    """将相机插入到指定的父 body（通常为 torso_link）。"""
     parent = root.find(f".//body[@name='{cfg.camera_parent_body}']")
     if parent is None:
         return
@@ -183,57 +197,57 @@ def _insert_cameras(root: ET.Element, cfg: Config, cameras: Iterable[DepthCamera
         _add_camera(parent, camera)
 
 
-def _set_floor_below(worldbody: ET.Element, floor_name: str, z: float) -> None:
-    """将默认 floor 平面下移并禁用碰撞，避免与自定义地形重叠。"""
-    for geom in worldbody.iter("geom"):
-        if geom.get("name") == floor_name and geom.get("type") == "plane":
-            geom.set("pos", f"0 0 {z}")
-            geom.set("contype", "0")
-            geom.set("conaffinity", "0")
-            geom.set("rgba", "0 0 0 0")
-            return
+def _apply_stair_terrain(root: ET.Element, cfg: Config, base_z: float) -> tuple[str, ...]:
+    terrain = StairTerrain(
+        StairConfig(
+            num_rings=int(cfg.stair_num_rings),
+            step_height=float(cfg.stair_step_height),
+            step_depth=float(cfg.stair_step_depth),
+            inner_size=float(cfg.stair_inner_size),
+            use_center_block=bool(cfg.stair_use_center_block),
+            center_height=float(cfg.stair_center_height),
+            base_z=float(base_z),
+        )
+    )
+    return terrain.add_to_root(root)
 
 
-def _apply_stair_terrain(
-    root: ET.Element,
-    base_z: float,
-    samples_per_step: int,
-    hfield_name: str,
-    geom_name: str,
-) -> Path:
-    """生成阶梯 hfield，并将其插入 MJCF；返回临时 PNG 路径。"""
-    cfg = StairConfig(base_z=base_z, hfield_samples_per_step=samples_per_step)
-    terrain = StairTerrain(cfg)
-    terrain.HFIELD_NAME = hfield_name
-    terrain.GEOM_NAME = geom_name
-    terrain.add_to_root(root)
+def _set_stair_contact_params(root: ET.Element, cfg: Config, stair_geom_names: tuple[str, ...]) -> None:
+    floor_solref = _vec_str(cfg.stair_floor_solref)
+    floor_solimp = _vec_str(cfg.stair_floor_solimp)
+    floor_margin = str(cfg.stair_floor_margin)
+    pair_condim = str(max(1, int(cfg.stair_pair_condim)))
 
-    hfield = root.find(f".//hfield[@name='{terrain.HFIELD_NAME}']")
-    if hfield is None:
-        raise ValueError("Failed to locate hfield asset after insertion.")
-    nrow = int(hfield.get("nrow", "0"))
-    ncol = int(hfield.get("ncol", "0"))
-    if nrow <= 0 or ncol <= 0:
-        raise ValueError("Invalid hfield dimensions.")
+    # floor 与 stair box geom 都使用统一接触参数。
+    target_geom_names = set(stair_geom_names)
+    target_geom_names.add(cfg.floor_geom_name)
+    for geom in root.findall(".//geom"):
+        name = geom.get("name")
+        if name not in target_geom_names:
+            continue
+        geom.set("solref", floor_solref)
+        geom.set("solimp", floor_solimp)
+        geom.set("margin", floor_margin)
+        geom.set("condim", pair_condim)
+        geom.set("contype", "1")
+        geom.set("conaffinity", "1")
 
-    data = (hfield.text or "").strip().split()
-    if len(data) != nrow * ncol:
-        raise ValueError(f"Hfield data length mismatch: {len(data)} vs {nrow}x{ncol}")
+    pair_solref = _vec_str(cfg.stair_pair_solref)
+    pair_solimp = _vec_str(cfg.stair_pair_solimp)
+    pair_margin = str(cfg.stair_pair_margin)
+    for pair in root.findall(".//contact/pair"):
+        geom1 = pair.get("geom1")
+        geom2 = pair.get("geom2")
+        if geom1 == cfg.floor_geom_name or geom2 == cfg.floor_geom_name:
+            pair.set("condim", pair_condim)
+            pair.set("solref", pair_solref)
+            pair.set("solimp", pair_solimp)
+            pair.set("margin", pair_margin)
 
-    # MuJoCo 要求 hfield 使用图像文件；这里将高度值归一化后写入 PNG。
-    heightmap = np.asarray(data, dtype=np.float32).reshape((nrow, ncol))
-    heightmap = np.clip(heightmap, 0.0, 1.0)
-    img = (heightmap * 255.0).astype(np.uint8)
 
-    temp_handle = tempfile.NamedTemporaryFile("wb", suffix=".png", delete=False)
-    temp_path = Path(temp_handle.name)
-    temp_handle.close()
-    if not cv2.imwrite(str(temp_path), img):
-        raise ValueError(f"Failed to write heightmap image: {temp_path}")
-
-    hfield.set("file", str(temp_path))
-    hfield.text = None
-    return temp_path
+def _set_stair_solver_opts(model: mujoco.MjModel, cfg: Config) -> None:  # type: ignore
+    model.opt.iterations = max(int(model.opt.iterations), int(cfg.stair_solver_iterations))
+    model.opt.ls_iterations = max(int(model.opt.ls_iterations), int(cfg.stair_solver_ls_iterations))
 
 
 def build_model(
@@ -243,6 +257,9 @@ def build_model(
     stair_samples_per_step: int,
 ) -> mujoco.MjModel:  # type: ignore
     """构建 MuJoCo 模型，并按需注入地形与相机。"""
+    # stair_samples_per_step 为旧 hfield 接口参数，保留仅为兼容现有调用。
+    _ = stair_samples_per_step
+
     tree = ET.parse(cfg.robot_xml_path)
     root = tree.getroot()
 
@@ -252,34 +269,13 @@ def build_model(
 
     _insert_cameras(root, cfg, (cfg.head_camera, cfg.back_camera))
 
-    heightmap_path: Path | None = None
+    stair_geom_names: tuple[str, ...] = ()
     if terrain == "stair":
-        worldbodies = root.findall("worldbody")
-        if not worldbodies:
-            raise ValueError("No <worldbody> found in MJCF.")
-        worldbody = worldbodies[-1]
-        _set_floor_below(worldbody, cfg.floor_geom_name, cfg.floor_disable_z)
-        heightmap_path = _apply_stair_terrain(
-            root,
-            stair_base_z,
-            stair_samples_per_step,
-            cfg.stair_hfield_name,
-            cfg.floor_geom_name,
-        )
+        stair_geom_names = _apply_stair_terrain(root, cfg, stair_base_z)
+        _set_stair_contact_params(root, cfg, stair_geom_names)
 
     xml_string = ET.tostring(root, encoding="unicode")
-    if terrain != "stair":
-        return mujoco.MjModel.from_xml_string(xml_string)
-
-    temp_xml: str | None = None
-    try:
-        # 使用临时 xml 文件加载模型，以便 hfield 引用的 png 能被正确解析。
-        with tempfile.NamedTemporaryFile("w", suffix=".xml", delete=False) as handle:
-            handle.write(xml_string)
-            temp_xml = handle.name
-        return mujoco.MjModel.from_xml_path(temp_xml)
-    finally:
-        if temp_xml is not None:
-            Path(temp_xml).unlink(missing_ok=True)
-        if heightmap_path is not None:
-            heightmap_path.unlink(missing_ok=True)
+    model = mujoco.MjModel.from_xml_string(xml_string)
+    if terrain == "stair":
+        _set_stair_solver_opts(model, cfg)
+    return model

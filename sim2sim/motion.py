@@ -35,6 +35,7 @@ class MotionData:
         mj2lab,
         frame_index: int,
         default_qpos: np.ndarray | None = None,
+        root_z_offset: float = 0.0,
     ) -> None:
         """将指定帧的动作写入 MuJoCo 的 qpos/qvel。"""
         if default_qpos is not None:
@@ -48,6 +49,7 @@ class MotionData:
             if self.root_xy0 is not None:
                 # 水平对齐：以第一帧 root 的 (x, y) 为原点。
                 root_pos[:2] -= self.root_xy0
+            root_pos[2] += float(root_z_offset)
             data.qpos[:3] = root_pos
             data.qpos[3:7] = self.body_quat_w[frame_index, self.root_index]
 

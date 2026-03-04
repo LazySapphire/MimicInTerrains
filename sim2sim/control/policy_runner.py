@@ -248,10 +248,12 @@ class OnnxPolicyRunner:
         data: mujoco.MjData,  # type: ignore
         frame_index: int,
         joint_pos_lab: np.ndarray,
+        root_z_offset: float = 0.0,
     ) -> None:
         if joint_pos_lab.shape[0] != self.num_actions:
             raise ValueError(f"Invalid joint target dim: {joint_pos_lab.shape[0]}, expected {self.num_actions}.")
         root_pos, root_quat = _motion_root_pose(self.motion, frame_index)
+        root_pos[2] += float(root_z_offset)
         data.qpos[:3] = root_pos
         data.qpos[3:7] = root_quat
         data.qpos[7 : 7 + self.num_actions][self._lab_to_mj] = joint_pos_lab

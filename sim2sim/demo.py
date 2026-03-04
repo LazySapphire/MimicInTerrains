@@ -151,10 +151,20 @@ def _crop_depth_to_rays(depth: np.ndarray) -> np.ndarray:
     return depth[height//2:, width//4:width*3//4]
 
 
+def _terrain_reset_z_offset(cfg) -> float:
+    if cfg.default_terrain != "stair":
+        return 0.0
+    # 仅启用中心平台时，重置到中心平台顶面高度。
+    if not bool(cfg.stair_use_center_block):
+        return 0.0
+    return float(cfg.default_stair_base_z + cfg.stair_center_height)
+
+
 def main() -> None:
     cfg = CONFIG
     dot_cfg = cfg.dot_cfg
     decimation = max(1, int(cfg.decimation))
+    terrain_z_offset = _terrain_reset_z_offset(cfg)
 
     model = build_model(
         cfg.default_terrain,
@@ -165,10 +175,9 @@ def main() -> None:
     model.opt.timestep = cfg.sim_timestep
     data = mujoco.MjData(model)
     # 将机器人放在地面上方，避免初始化时与地形穿插。
-    data.qpos[:3] = np.array(
-        cfg.init_base_pos,
-        dtype=np.float64,
-    )
+    init_base_pos = np.array(cfg.init_base_pos, dtype=np.float64)
+    init_base_pos[2] += terrain_z_offset
+    data.qpos[:3] = init_base_pos
     data.qpos[3:7] = np.array(cfg.init_base_quat, dtype=np.float64)
     # for idx, value in cfg.init_qpos_overrides:
     #     data.qpos[idx] = value
@@ -189,11 +198,15 @@ def main() -> None:
     back_window = DepthWindow("Depth Back", scale=cfg.depth_window_scale)
     head_window.start()
     back_window.start()
-    # 仅将名为 "floor" 的 geom 视为地面，兼容平面与 hfield。
+    # 将 floor 与 stair box geom 视为地面，兼容平面/box 阶梯。
     ground_geom_list: list[int] = []
     for i in range(model.ngeom):
         name = model.geom(i).name
-        if name and name == cfg.floor_geom_name:
+        if not name:
+            continue
+        is_floor = name == cfg.floor_geom_name
+        is_stair = cfg.default_terrain == "stair" and name.startswith(cfg.stair_geom_prefix)
+        if is_floor or is_stair:
             ground_geom_list.append(i)
     ground_geom_ids = np.array(ground_geom_list, dtype=np.int32)
     if ground_geom_ids.size > 0:
@@ -246,7 +259,12 @@ def main() -> None:
             )
             if policy_pd_mode:
                 assert policy is not None and target_joint_pos_lab is not None
-                policy.initialize_state_from_motion(data, frame_index=0, joint_pos_lab=target_joint_pos_lab)
+                policy.initialize_state_from_motion(
+                    data,
+                    frame_index=0,
+                    joint_pos_lab=target_joint_pos_lab,
+                    root_z_offset=terrain_z_offset,
+                )
                 data.qfrc_applied[:] = 0.0
                 mujoco.mj_forward(model, data)
 
@@ -276,6 +294,7 @@ def main() -> None:
                             mj2lab=cfg.mj2lab,
                             frame_index=current_frame_index,
                             default_qpos=default_qpos,
+                            root_z_offset=terrain_z_offset,
                         )
                         data.qfrc_applied[:] = 0.0
                         mujoco.mj_forward(model, data)

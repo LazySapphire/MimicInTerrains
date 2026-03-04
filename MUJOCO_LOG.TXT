@@ -1,3 +1,6 @@
 Wed Feb 25 16:52:50 2026
 WARNING: Pre-allocated visual geom buffer is full. Increase maxgeom above 20000. Time = 0.0000.
 
+Wed Mar  4 11:24:19 2026
+WARNING: Insufficient arena memory for the number of constraints generated. Increase arena memory allocation above 15M bytes. Time = 0.0000.
+
