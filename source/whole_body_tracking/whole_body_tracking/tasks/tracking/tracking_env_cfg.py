@@ -266,7 +266,7 @@ PLAY_TERRAINS_CFG = terrain_gen.TerrainGeneratorCfg(
         # 下凹楼梯
         "pyramid_stairs_inv": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(
             proportion=PROPOTION_TERRAIN_STAIR_INV,
-            step_height_range=(0.05, 0.1),
+            step_height_range=(0.05, 0.15),
             step_width=0.5,
             platform_width=1.5,
             border_width=1.0,
